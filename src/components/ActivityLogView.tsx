@@ -48,9 +48,9 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
 
   return (
     <section aria-label="Registro de ejecución" className="space-y-4">
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200/85 rounded-2xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-wrap items-center justify-between gap-3">
         <div
-          className="inline-flex flex-wrap items-center p-1 bg-slate-100 rounded-lg gap-1"
+          className="inline-flex flex-wrap items-center p-1 bg-slate-100/90 rounded-xl gap-0.5"
           role="group"
           aria-label="Filtrar eventos del registro"
         >
@@ -59,9 +59,9 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
               key={f.id}
               type="button"
               onClick={() => setFilter(f.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
                 filter === f.id
-                  ? 'bg-white text-slate-900 shadow-sm'
+                  ? 'bg-white text-slate-950 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -74,40 +74,45 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
           <button
             type="button"
             onClick={onClearLogs}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200/90 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Trash2 className="w-4 h-4" aria-hidden="true" />
+            <Trash2 className="w-4 h-4 text-slate-500" aria-hidden="true" />
             <span>Limpiar registro</span>
           </button>
         )}
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-          <h2 className="font-display text-sm font-semibold text-slate-900">
+      <div className="bg-white border border-slate-200/85 rounded-2xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="px-6 py-4 border-b border-slate-200/80 bg-slate-50/50 flex items-center justify-between">
+          <h2 className="font-display text-sm font-semibold text-slate-950">
             Registro de ejecución ({filteredLogs.length})
           </h2>
           <span className="text-xs text-slate-500">Historial cronológico de acciones</span>
         </div>
 
         {filteredLogs.length === 0 ? (
-          <div className="px-6 py-12 text-center text-sm text-slate-500">
-            <Terminal className="w-8 h-8 text-slate-300 mx-auto mb-2" aria-hidden="true" />
-            <p>Aún no hay eventos registrados.</p>
+          <div className="px-6 py-14 text-center text-sm text-slate-500">
+            <div className="w-11 h-11 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto mb-3">
+              <Terminal className="w-5 h-5 text-slate-400" aria-hidden="true" />
+            </div>
+            <p className="font-medium text-slate-900">Aún no hay eventos registrados</p>
+            <p className="text-xs text-slate-400 mt-1">
+              Aquí verás cada clasificación, bloqueo y envío a Papelera.
+            </p>
           </div>
         ) : (
-          <ul className="divide-y divide-slate-200 font-mono text-xs" data-testid="activity-log">
+          <ul className="divide-y divide-slate-100 font-mono text-xs" data-testid="activity-log">
             {filteredLogs.map((log) => (
-              <li key={log.id} className="px-5 py-3 hover:bg-slate-50/70">
+              <li key={log.id} className="px-6 py-3.5 hover:bg-slate-50/80 transition-colors">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-slate-500 tabular-nums">{log.timestamp}</span>
+                  <span className="text-slate-400 tabular-nums">{log.timestamp}</span>
                   <span className={`font-semibold ${getTagColor(log.tag)}`}>
                     [{log.tag}]
                   </span>
                   <span className="text-slate-900 font-medium">{log.subject}</span>
                 </div>
-                <p className="text-slate-600 mt-1 font-sans text-xs">
-                  De: {log.from} · {log.detail}
+                <p className="text-slate-600 mt-1 font-sans text-xs leading-relaxed">
+                  De: {log.from} <span aria-hidden="true">·</span> {log.detail}
                 </p>
               </li>
             ))}

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpDown,
+  Check,
   Download,
   ExternalLink,
   Link2,
@@ -15,6 +16,7 @@ import {
   Sparkles,
   UserPlus,
 } from 'lucide-react';
+import heroIllustration from '../assets/images/inbox_hero_editorial_1796979068477.jpg';
 import {
   BlacklistEntry,
   DateSortOrder,
@@ -207,12 +209,12 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
         {errorMessage && (
           <div
             role="alert"
-            className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-start justify-between gap-4 text-sm text-red-900"
+            className="bg-red-50/90 border border-red-200 rounded-2xl px-5 py-3.5 flex items-start justify-between gap-4 text-sm text-red-900"
           >
             <div className="flex items-start gap-2.5">
               <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
               <div>
-                <p className="font-medium">No se pudo completar la operación</p>
+                <p className="font-semibold">No se pudo completar la operación</p>
                 <p className="text-red-800 mt-0.5">{errorMessage}</p>
               </div>
             </div>
@@ -226,28 +228,57 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
           </div>
         )}
 
-        <div className="bg-white border border-slate-200 rounded-xl px-6 py-14 text-center">
-          <Mail className="w-10 h-10 text-blue-600 mx-auto mb-4" aria-hidden="true" />
-          <h2 className="font-display text-lg font-semibold text-slate-900">
-            Conecta tu bandeja de correo
-          </h2>
-          <p className="text-sm text-slate-600 mt-1.5 max-w-md mx-auto leading-relaxed">
-            Inicia sesión con Google o conecta otra cuenta por IMAP (Outlook, Yahoo, iCloud, Zoho) para filtrar phishing, spam y generar tu Resumen Diario.
-          </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-            <GoogleSignInButton
-              onClick={onRequestGoogleSignIn}
-              disabled={isLoggingIn}
-              label={isLoggingIn ? 'Conectando...' : 'Conectar con Google'}
+        <div className="bg-white border border-slate-200/85 rounded-2xl overflow-hidden shadow-[0_2px_10px_-4px_rgba(15,23,42,0.06)] grid grid-cols-1 lg:grid-cols-12 items-stretch">
+          <div className="lg:col-span-7 p-7 sm:p-10 lg:p-12 flex flex-col justify-center">
+            <p className="text-xs font-semibold text-blue-700 tracking-wide">
+              Triaje seguro <span aria-hidden="true">·</span> Gmail, Outlook, Yahoo e IMAP
+            </p>
+            <h2 className="font-display text-2xl sm:text-[30px] font-bold tracking-tight text-slate-950 mt-2 leading-tight">
+              Tu bandeja ordenada en minutos, sin phishing ni ruido
+            </h2>
+            <p className="text-sm sm:text-[15px] text-slate-600 mt-3 max-w-xl leading-relaxed">
+              Conecta una o varias cuentas para clasificar correos no leídos, verificar destinos de enlaces sospechosos y generar tu Resumen Diario ejecutivo en 6 líneas.
+            </p>
+
+            <ul className="mt-6 space-y-2.5 text-sm text-slate-700">
+              <li className="flex items-center gap-2.5">
+                <Check className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
+                <span>Separa Phishing, Spam y correos relevantes con protección antifalsos positivos</span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <Check className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
+                <span>Resumen ejecutivo prioritario y limpieza directa a Papelera</span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <Check className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
+                <span>Contadores, listas blanca/negra y resúmenes aislados por cada cuenta</span>
+              </li>
+            </ul>
+
+            <div className="mt-8 flex flex-wrap items-center gap-3">
+              <GoogleSignInButton
+                onClick={onRequestGoogleSignIn}
+                disabled={isLoggingIn}
+                label={isLoggingIn ? 'Conectando...' : 'Conectar con Google'}
+              />
+              <button
+                type="button"
+                onClick={onOpenImapModal}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-[10px] shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <MailPlus className="w-4 h-4 text-blue-600" aria-hidden="true" />
+                <span>Conectar otro correo (IMAP)</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 relative min-h-[240px] lg:min-h-full bg-gradient-to-br from-blue-50 via-slate-50 to-indigo-50 border-t lg:border-t-0 lg:border-l border-slate-200/80">
+            <img
+              src={heroIllustration}
+              alt="Espacio de trabajo tranquilo con correos organizados y escudo de verificación"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-center"
             />
-            <button
-              type="button"
-              onClick={onOpenImapModal}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
-            >
-              <MailPlus className="w-4 h-4 text-blue-600" aria-hidden="true" />
-              <span>Conectar otro correo (IMAP)</span>
-            </button>
           </div>
         </div>
       </section>
@@ -262,11 +293,11 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
   return (
     <section aria-label="Bandeja y triaje" className="space-y-5">
       {/* Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+      <div className="bg-white border border-slate-200/85 rounded-2xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3.5">
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Post-analysis & status filter tabs */}
           <div
-            className="inline-flex flex-wrap items-center p-1 bg-slate-100 rounded-lg"
+            className="inline-flex flex-wrap items-center p-1 bg-slate-100/90 rounded-xl gap-0.5"
             role="group"
             aria-label="Filtrar correos por estado o categoría"
           >
@@ -283,9 +314,9 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setFilter(tab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
                   filter === tab.id
-                    ? 'bg-white text-slate-900 shadow-sm'
+                    ? 'bg-white text-slate-950 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -297,24 +328,24 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
           <button
             type="button"
             onClick={() => setSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200/90 rounded-xl hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap cursor-pointer"
           >
-            <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
+            <ArrowUpDown className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
             <span>
               {sortOrder === 'newest' ? 'Más reciente primero' : 'Más antiguo primero'}
             </span>
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={onRefreshThreads}
             disabled={isLoadingThreads || isAnalyzing}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200/90 rounded-xl hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap cursor-pointer"
           >
             <RefreshCw
-              className={`w-4 h-4 ${isLoadingThreads ? 'animate-spin' : ''}`}
+              className={`w-4 h-4 text-slate-500 ${isLoadingThreads ? 'animate-spin' : ''}`}
               aria-hidden="true"
             />
             <span>
@@ -331,7 +362,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
               type="button"
               onClick={onLoadAllThreads}
               disabled={isLoadingThreads || isAnalyzing}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-blue-700 bg-blue-50/80 border border-blue-200 rounded-xl hover:bg-blue-100/80 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
               <span>Cargar todos ({totalPendingBacklog})</span>
@@ -346,7 +377,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
               isLoadingThreads ||
               (eligiblePendingCount === 0 && pendingRefsCount === 0)
             }
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600"
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-xl shadow-[0_1px_2px_rgba(37,99,235,0.2)] hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600"
           >
             <Play className="w-4 h-4" aria-hidden="true" />
             <span>
@@ -362,12 +393,12 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
       {errorMessage && (
         <div
           role="alert"
-          className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-start justify-between gap-4 text-sm text-red-900"
+          className="bg-red-50/90 border border-red-200 rounded-2xl px-5 py-3.5 flex items-start justify-between gap-4 text-sm text-red-900"
         >
           <div className="flex items-start gap-2.5">
             <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
-              <p className="font-medium">No se pudo completar la operación</p>
+              <p className="font-semibold">No se pudo completar la operación</p>
               <p className="text-red-800 mt-0.5">{errorMessage}</p>
             </div>
           </div>
@@ -382,14 +413,14 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
       )}
 
       {/* Main Split View */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left: High-density thread list */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+        <div className="lg:col-span-7 bg-white border border-slate-200/85 rounded-2xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="px-5 py-3.5 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 bg-slate-50/50">
             <h2 className="font-display text-sm font-semibold text-slate-900 whitespace-nowrap">
               Hilos en bandeja ({filteredThreads.length})
             </h2>
-            <span className="text-xs text-slate-600 font-mono truncate tabular-nums">
+            <span className="text-xs text-slate-500 font-mono truncate tabular-nums">
               {totalUnreadRemaining !== null
                 ? `Faltan por resumir sin leer: ${isRemainingEstimate ? '~' : ''}${totalUnreadRemaining}`
                 : `Filtro: ${LABEL_NAME}`}
@@ -397,21 +428,23 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
           </div>
 
           {isLoadingThreads ? (
-            <div className="divide-y divide-slate-200">
+            <div className="divide-y divide-slate-100">
               {[1, 2, 3, 4].map((n) => (
-                <div key={n} className="px-4 py-3.5 animate-pulse space-y-2">
-                  <div className="h-4 bg-slate-200 rounded w-1/3" />
-                  <div className="h-4 bg-slate-100 rounded w-3/4" />
+                <div key={n} className="px-5 py-4 animate-pulse space-y-2.5">
+                  <div className="h-4 bg-slate-200/80 rounded-md w-1/3" />
+                  <div className="h-4 bg-slate-100 rounded-md w-3/4" />
                 </div>
               ))}
             </div>
           ) : filteredThreads.length === 0 ? (
-            <div className="px-6 py-12 text-center">
-              <Mail className="w-8 h-8 text-slate-300 mx-auto mb-3" aria-hidden="true" />
-              <p className="text-sm font-medium text-slate-900">
+            <div className="px-6 py-14 text-center">
+              <div className="w-11 h-11 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto mb-3">
+                <Mail className="w-5 h-5 text-slate-400" aria-hidden="true" />
+              </div>
+              <p className="text-sm font-semibold text-slate-900">
                 No hay correos en esta vista
               </p>
-              <p className="text-sm text-slate-500 mt-1">
+              <p className="text-sm text-slate-500 mt-1 max-w-sm mx-auto">
                 {filter === 'pending'
                   ? `No se encontraron hilos no leídos pendientes sin la etiqueta ${LABEL_NAME}.`
                   : 'Cambia de pestaña para ver hilos de otra categoría.'}
@@ -419,7 +452,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
             </div>
           ) : (
             <ul
-              className="divide-y divide-slate-200 max-h-[720px] overflow-y-auto"
+              className="divide-y divide-slate-100 max-h-[720px] overflow-y-auto"
               data-testid="thread-list"
             >
               {filteredThreads.map((thread) => {
@@ -433,22 +466,24 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setSelectedId(thread.threadId)}
-                      className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-blue-600 ${
-                        isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                      className={`w-full text-left px-5 py-4 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-blue-600 ${
+                        isSelected
+                          ? 'bg-blue-50/75 ring-1 ring-inset ring-blue-200/70'
+                          : 'hover:bg-slate-50/90'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-3">
                         <span className="text-sm font-semibold text-slate-900 truncate">
                           {thread.from}
                         </span>
-                        <span className="text-xs font-mono tabular-nums text-slate-500 shrink-0">
+                        <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
                           {thread.receivedAt}
                         </span>
                       </div>
                       <p className="text-sm font-medium text-slate-800 mt-0.5 truncate">
                         {thread.subject}
                       </p>
-                      <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-slate-500">
+                      <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-slate-500">
                         {thread.triageCategory === 'PHISHING' || thread.status === 'trashed' ? (
                           <span className="text-red-700 font-semibold">
                             {thread.status === 'trashed' ? 'Phishing · Papelera' : 'Phishing detectado'}
@@ -458,7 +493,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                             {thread.status === 'spam' ? 'Spam · Promoción' : 'Promoción / Spam'}
                           </span>
                         ) : thread.triageCategory === 'IMPORTANTE' ? (
-                          <span className="text-blue-700 font-semibold">Importante</span>
+                          <span className="text-blue-700 font-bold">Importante</span>
                         ) : thread.triageCategory === 'INFORMATIVO' ? (
                           <span className="text-emerald-700 font-medium">Informativo</span>
                         ) : hasIaLabel ? (
@@ -481,7 +516,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                           </>
                         )}
                       </div>
-                      <p className="text-xs text-slate-500 mt-1 truncate">
+                      <p className="text-xs text-slate-500 mt-1.5 truncate">
                         {thread.triageSummary || thread.snippet}
                       </p>
                     </button>
@@ -493,24 +528,25 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
         </div>
 
         {/* Right: Inspector Panel */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5">
+        <div className="lg:col-span-5 bg-white border border-slate-200/85 rounded-2xl p-6 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           {!activeThread ? (
-            <div className="py-10 text-center text-sm text-slate-500">
+            <div className="py-12 text-center text-sm text-slate-500">
               Selecciona un hilo de la bandeja para inspeccionar su contenido y analizarlo.
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
                 <div className="min-w-0">
-                  <h3 className="font-display text-base font-semibold text-slate-900 leading-snug">
+                  <h3 className="font-display text-base font-semibold text-slate-950 leading-snug">
                     {activeThread.subject}
                   </h3>
-                  <div className="mt-1.5 text-xs text-slate-600 space-y-1">
+                  <div className="mt-2 text-xs text-slate-600 space-y-1">
                     <p className="truncate">
                       <span className="font-medium text-slate-700">De:</span> {activeThread.from}
                     </p>
-                    <p className="font-mono text-slate-500">
-                      Fecha: {activeThread.receivedAt} · Etiquetas: {activeThread.labels.join(', ')}
+                    <p className="font-mono text-slate-500 tabular-nums">
+                      Fecha: {activeThread.receivedAt} <span aria-hidden="true">·</span> Etiquetas:{' '}
+                      {activeThread.labels.join(', ')}
                     </p>
                   </div>
                 </div>
@@ -519,7 +555,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                     href={activeThread.permalink}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="p-2 text-slate-500 hover:text-slate-900 rounded-lg shrink-0"
+                    className="p-2 text-slate-400 hover:text-blue-700 hover:bg-blue-50 rounded-xl transition-colors shrink-0"
                     aria-label="Abrir hilo en Gmail"
                   >
                     <ExternalLink className="w-4 h-4" />
@@ -528,12 +564,12 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
               </div>
 
               {activeThread.triageCategory && (
-                <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 text-xs space-y-1">
+                <div className="bg-slate-50/90 border border-slate-200/80 rounded-xl px-4 py-3 text-xs space-y-1">
                   <p className="font-semibold text-slate-900">
                     Clasificación: {activeThread.triageCategory}
                   </p>
                   {activeThread.triageSummary && (
-                    <p className="text-slate-700">{activeThread.triageSummary}</p>
+                    <p className="text-slate-700 leading-relaxed">{activeThread.triageSummary}</p>
                   )}
                   {activeThread.triageReason && (
                     <p className="text-slate-500">{activeThread.triageReason}</p>
@@ -544,12 +580,12 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
               {/* Whitelist / Blacklist / Label indicators */}
               <div className="text-xs flex flex-wrap items-center gap-3 text-slate-600">
                 {activeThreadBlacklisted ? (
-                  <span className="inline-flex items-center gap-1 text-red-700 font-medium">
+                  <span className="inline-flex items-center gap-1.5 text-red-700 font-medium">
                     <ShieldAlert className="w-4 h-4" aria-hidden="true" />
                     Remitente en lista negra de phishing (irá a Papelera sin gastar IA)
                   </span>
                 ) : activeThreadWhitelisted ? (
-                  <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                  <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium">
                     <ShieldCheck className="w-4 h-4" aria-hidden="true" />
                     Remitente en lista blanca (omitirá llamada a Gemini)
                   </span>
@@ -567,8 +603,8 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
               </div>
 
               {/* Plain body excerpt (3000 chars limit) */}
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 max-h-72 overflow-y-auto">
-                <p className="text-xs font-mono text-slate-500 mb-2">
+              <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-4 max-h-72 overflow-y-auto">
+                <p className="text-[11px] font-mono text-slate-400 mb-2 tabular-nums">
                   Extracto de texto plano ({activeThread.plainBody.length} / 3000 caracteres)
                 </p>
                 <pre className="text-sm text-slate-800 whitespace-pre-wrap font-sans leading-relaxed">
@@ -578,7 +614,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
 
               {/* Link destination inspector */}
               {activeThreadLinks.length > 0 && (
-                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-4 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                       <Link2 className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
@@ -588,7 +624,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                       type="button"
                       onClick={() => void handleInspectActiveLinks()}
                       disabled={inspectingThreadId === activeThread.threadId}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
                     >
                       {inspectingThreadId === activeThread.threadId ? (
                         <>
@@ -615,7 +651,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                       {activeInspections.map((link, idx) => (
                         <li
                           key={`${link.originalUrl}-${idx}`}
-                          className="text-xs bg-white border border-slate-200 rounded-md p-2.5 space-y-1"
+                          className="text-xs bg-white border border-slate-200/85 rounded-lg p-3 space-y-1"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-mono text-slate-900 break-all">
@@ -663,7 +699,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                       {activeThreadLinks.map((url) => (
                         <li
                           key={url}
-                          className="text-xs font-mono text-slate-600 truncate"
+                          className="text-xs font-mono text-slate-500 truncate"
                         >
                           {url}
                         </li>
@@ -674,15 +710,15 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
               )}
 
               {/* Inspector Actions */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                 <div className="flex flex-wrap items-center gap-2">
                   {!activeThreadWhitelisted && !activeThreadBlacklisted && (
                     <button
                       type="button"
                       onClick={() => onQuickAddWhitelist(activeThread.from)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <UserPlus className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
                       <span>Lista blanca</span>
                     </button>
                   )}
@@ -690,7 +726,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onQuickAddBlacklist(activeThread.from)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 transition-colors cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-xl hover:bg-red-50 transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Bloquear phishing</span>
@@ -710,7 +746,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                     isAnalyzing || activeThread.status !== 'pending' || activeThreadLabeled
                   }
                   onClick={() => onAnalyzeSingleThread(activeThread)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap ml-auto"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 rounded-xl hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap ml-auto"
                 >
                   <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Analizar este hilo</span>

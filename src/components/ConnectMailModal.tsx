@@ -133,17 +133,17 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="connect-mail-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-xl">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4">
+      <div className="bg-white border border-slate-200/90 rounded-2xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl shadow-slate-900/15 overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200/80 flex items-start justify-between gap-4">
           <div>
             <h2
               id="connect-mail-modal-title"
-              className="font-display text-lg font-semibold text-slate-900"
+              className="font-display text-lg font-semibold text-slate-950"
             >
               Conectar otro correo (IMAP)
             </h2>
@@ -156,7 +156,7 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
             onClick={onClose}
             disabled={isConnecting}
             aria-label="Cerrar ventana de conexión"
-            className="p-2 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
+            className="p-2 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -172,10 +172,10 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => handleSelectPreset(item.id)}
-                  className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors cursor-pointer ${
+                  className={`px-3 py-2.5 text-xs font-medium rounded-xl border text-left transition-colors cursor-pointer ${
                     preset === item.id
-                      ? 'bg-blue-50 border-blue-600 text-blue-900'
-                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                      ? 'bg-blue-50/90 border-blue-600 text-blue-950 shadow-xs'
+                      : 'bg-white border-slate-200/90 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
                   }`}
                 >
                   {item.label}
@@ -184,7 +184,7 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
             </div>
           </div>
 
-          <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 flex items-start gap-2">
+          <p className="text-xs text-slate-600 bg-slate-50/90 border border-slate-200/80 rounded-xl px-3.5 py-2.5 flex items-start gap-2">
             <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" aria-hidden="true" />
             <span>{currentPreset.tip}</span>
           </p>
@@ -192,14 +192,14 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
           {displayError && (
             <div
               role="alert"
-              className="text-xs text-red-900 bg-red-50 border border-red-200 rounded-lg px-3 py-2.5"
+              className="text-xs text-red-900 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5"
             >
               {displayError}
             </div>
           )}
 
           <div>
-            <label htmlFor="imap-email" className="block text-xs font-medium text-slate-700 mb-1">
+            <label htmlFor="imap-email" className="block text-xs font-medium text-slate-700 mb-1.5">
               Correo electrónico
             </label>
             <input
@@ -210,12 +210,12 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="nombre@outlook.com"
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
             />
           </div>
 
           <div>
-            <label htmlFor="imap-password" className="block text-xs font-medium text-slate-700 mb-1">
+            <label htmlFor="imap-password" className="block text-xs font-medium text-slate-700 mb-1.5">
               Contraseña o contraseña de aplicación
             </label>
             <input
@@ -226,16 +226,16 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••••••"
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
             />
-            <p className="text-[11px] text-slate-500 mt-1">
+            <p className="text-[11px] text-slate-500 mt-1.5">
               Tu contraseña no se guarda en el navegador ni en disco; se mantiene solo durante tu sesión activa.
             </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
             <div className="sm:col-span-3">
-              <label htmlFor="imap-host" className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="imap-host" className="block text-xs font-medium text-slate-700 mb-1.5">
                 Servidor IMAP
               </label>
               <input
@@ -245,19 +245,19 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
                 placeholder="imap.tudominio.com"
-                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
             </div>
 
             <div className="sm:col-span-2">
-              <label htmlFor="imap-port" className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="imap-port" className="block text-xs font-medium text-slate-700 mb-1.5">
                 Puerto
               </label>
               <select
                 id="imap-port"
                 value={port}
                 onChange={(e) => setPort(Number(e.target.value))}
-                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               >
                 <option value={993}>993 (SSL)</option>
                 <option value={143}>143 (TLS)</option>
@@ -265,7 +265,7 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
             </div>
           </div>
 
-          <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200">
+          <div className="pt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100">
             <button
               type="button"
               onClick={() => {
@@ -282,14 +282,14 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
                 type="button"
                 onClick={onClose}
                 disabled={isConnecting}
-                className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={isConnecting}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-xl shadow-[0_1px_2px_rgba(37,99,235,0.2)] hover:bg-blue-700 disabled:opacity-50 transition-colors cursor-pointer"
               >
                 {isConnecting ? (
                   <>

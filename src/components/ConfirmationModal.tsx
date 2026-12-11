@@ -123,17 +123,17 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-xl">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4">
+      <div className="bg-white border border-slate-200/90 rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl shadow-slate-900/15 overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200/80 flex items-start justify-between gap-4">
           <div>
             <h2
               id="confirm-modal-title"
-              className="font-display text-lg font-semibold text-slate-900"
+              className="font-display text-lg font-semibold text-slate-950"
             >
               Confirmar cambios en {accountLabel}
             </h2>
@@ -147,14 +147,14 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
             onClick={onCancel}
             disabled={isExecuting}
             aria-label="Cerrar confirmación"
-            className="p-2 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600"
+            className="p-2 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Summary counts & Filter toolbar */}
-        <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 space-y-2.5 text-xs text-slate-700 tabular-nums">
+        <div className="px-6 py-3.5 bg-slate-50/75 border-b border-slate-200/80 space-y-2.5 text-xs text-slate-700 tabular-nums">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
               <span>
@@ -197,7 +197,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
-              className="inline-flex flex-wrap items-center p-1 bg-slate-200/70 rounded-lg"
+              className="inline-flex flex-wrap items-center p-1 bg-slate-200/65 rounded-xl gap-0.5"
               role="group"
               aria-label="Filtrar resultados de análisis"
             >
@@ -213,9 +213,9 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setCategoryFilter(tab.id)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-all duration-150 cursor-pointer whitespace-nowrap ${
                     categoryFilter === tab.id
-                      ? 'bg-white text-slate-900 shadow-sm'
+                      ? 'bg-white text-slate-950 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -227,23 +227,23 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
             <button
               type="button"
               onClick={() => setSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 cursor-pointer whitespace-nowrap"
             >
-              <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
+              <ArrowUpDown className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
               <span>{sortOrder === 'newest' ? 'Más reciente primero' : 'Más antiguo primero'}</span>
             </button>
           </div>
 
           {falsePositiveCount > 0 && (
-            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            <p className="text-xs text-amber-900 bg-amber-50/90 border border-amber-200 rounded-xl px-3.5 py-2">
               Detectamos {falsePositiveCount} posible(s) falso(s) positivo(s) porque sus enlaces coinciden con el dominio real del remitente; se desmarcaron automáticamente para protegerlos.
             </p>
           )}
         </div>
 
-        <div className="overflow-y-auto px-6 py-4 divide-y divide-slate-200">
+        <div className="overflow-y-auto px-6 py-4 divide-y divide-slate-100">
           {visibleActionable.length === 0 ? (
-            <p className="text-sm text-slate-600 py-6 text-center">
+            <p className="text-sm text-slate-600 py-8 text-center">
               {actionable.length === 0
                 ? 'No hay acciones pendientes para aplicar. Los hilos seleccionados ya estaban etiquetados.'
                 : 'No hay correos en esta categoría del análisis.'}
@@ -257,7 +257,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
               return (
                 <div
                   key={item.threadId}
-                  className="py-3.5 flex items-start gap-3.5 hover:bg-slate-50/70 -mx-2 px-2 rounded-lg transition-colors"
+                  className="py-4 flex items-start gap-3.5 hover:bg-slate-50/80 -mx-2 px-2 rounded-xl transition-colors"
                 >
                   <input
                     id={checkboxId}
@@ -271,7 +271,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                     <div className="flex items-center justify-between gap-3">
                       <label
                         htmlFor={checkboxId}
-                        className="text-sm font-semibold text-slate-900 truncate cursor-pointer"
+                        className="text-sm font-semibold text-slate-950 truncate cursor-pointer"
                       >
                         {item.subject}
                       </label>
@@ -317,7 +317,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                     </div>
 
                     {item.possibleFalsePositive && (
-                      <div className="mt-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-900">
+                      <div className="mt-2 bg-amber-50/90 border border-amber-200 rounded-xl px-3.5 py-2 text-xs text-amber-900">
                         Posible falso positivo: el enlace verificado apunta al dominio oficial del remitente. Se desmarcó para evitar borrar un correo real.
                       </div>
                     )}
@@ -327,7 +327,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                     </p>
 
                     {item.linkInspections && item.linkInspections.length > 0 && (
-                      <div className="mt-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
+                      <div className="mt-2.5 bg-slate-50/80 border border-slate-200/80 rounded-xl p-3 space-y-2">
                         <p className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                           <Link2 className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
                           <span>
@@ -340,7 +340,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                             return (
                               <li
                                 key={`${link.originalUrl}-${idx}`}
-                                className="text-xs text-slate-700 border-t border-slate-200/80 pt-1.5 first:border-t-0 first:pt-0"
+                                className="text-xs text-slate-700 border-t border-slate-200/70 pt-1.5 first:border-t-0 first:pt-0"
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="font-mono text-slate-900 break-all">
@@ -403,7 +403,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 rounded-b-xl flex flex-wrap items-center justify-between gap-3">
+        <div className="px-6 py-4 border-t border-slate-200/80 bg-slate-50/75 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-slate-600 flex items-center gap-1.5">
             <ShieldAlert className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
             <span>
@@ -415,7 +415,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
               type="button"
               onClick={onCancel}
               disabled={isExecuting}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
             >
               Cancelar
             </button>
@@ -423,7 +423,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
               type="button"
               onClick={onConfirm}
               disabled={isExecuting || selected.length === 0}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-xl shadow-[0_1px_2px_rgba(37,99,235,0.2)] hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
             >
               <Check className="w-4 h-4" aria-hidden="true" />
               <span>

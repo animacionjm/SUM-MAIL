@@ -51,6 +51,12 @@ import {
   executeImapActions,
   fetchImapUnreadThreads,
 } from './services/imapClient';
+import {
+  getAccountMetricsSummary,
+  loadScopedAccountData,
+  readAccountQuickStats,
+  saveScopedAccountData,
+} from './utils/accountScope';
 import { NavSection, TopBar } from './components/TopBar';
 import { InboxTriageView } from './components/InboxTriageView';
 import { DailySummaryView } from './components/DailySummaryView';
@@ -59,59 +65,6 @@ import { BlacklistView } from './components/BlacklistView';
 import { ActivityLogView } from './components/ActivityLogView';
 import { ConfirmationModal } from './components/ConfirmationModal';
 import { ConnectMailModal } from './components/ConnectMailModal';
-
-const LEGACY_STORAGE_KEYS = {
-  whitelist: 'sum_mail_whitelist_v1',
-  blacklist: 'sum_mail_blacklist_v1',
-  summaries: 'sum_mail_summaries_v1',
-  logs: 'sum_mail_logs_v1',
-};
-
-const STORAGE_PREFIX = 'sum_mail_v2';
-
-function scopePrefix(scopeId: string | null): string {
-  const safe = (scopeId || 'default').replace(/[^a-zA-Z0-9._:@-]/g, '_');
-  return `${STORAGE_PREFIX}:${safe}`;
-}
-
-function loadStored<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function loadAccountData(scopeId: string | null): {
-  whitelist: WhitelistEntry[];
-  blacklist: BlacklistEntry[];
-  summaries: DailySummaryItem[];
-  logs: ActivityLogEntry[];
-  digest: DailyDigestReport | null;
-} {
-  const prefix = scopePrefix(scopeId);
-  const whitelist = loadStored<WhitelistEntry[]>(
-    `${prefix}:whitelist`,
-    loadStored<WhitelistEntry[]>(LEGACY_STORAGE_KEYS.whitelist, [])
-  );
-  const blacklist = loadStored<BlacklistEntry[]>(
-    `${prefix}:blacklist`,
-    loadStored<BlacklistEntry[]>(LEGACY_STORAGE_KEYS.blacklist, [])
-  );
-  const summaries = loadStored<DailySummaryItem[]>(
-    `${prefix}:summaries`,
-    loadStored<DailySummaryItem[]>(LEGACY_STORAGE_KEYS.summaries, [])
-  );
-  const logs = loadStored<ActivityLogEntry[]>(
-    `${prefix}:logs`,
-    loadStored<ActivityLogEntry[]>(LEGACY_STORAGE_KEYS.logs, [])
-  );
-  const digest = loadStored<DailyDigestReport | null>(`${prefix}:digest`, null);
-
-  return { whitelist, blacklist, summaries, logs, digest };
-}
 
 interface AccountInboxSnapshot {
   threads: EmailThread[];
@@ -131,7 +84,9 @@ export default function App() {
     [accounts, activeAccountId]
   );
 
-  // Per-account inbox snapshot cache for instant 1-click switching
+  // Refs to prevent stale async completions or cross-account storage writes
+  const activeAccountIdRef = useRef<string | null>(null);
+  const loadedScopeRef = useRef<string | null>(null);
   const inboxCacheRef = useRef<Map<string, AccountInboxSnapshot>>(new Map());
 
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -140,7 +95,7 @@ export default function App() {
   const [imapError, setImapError] = useState<string | null>(null);
 
   // Per-account scoped domain state
-  const initialData = useMemo(() => loadAccountData(null), []);
+  const initialData = useMemo(() => loadScopedAccountData(localStorage, null), []);
   const [whitelist, setWhitelist] = useState<WhitelistEntry[]>(initialData.whitelist);
   const [blacklist, setBlacklist] = useState<BlacklistEntry[]>(initialData.blacklist);
   const [summaries, setSummaries] = useState<DailySummaryItem[]>(initialData.summaries);
@@ -172,22 +127,18 @@ export default function App() {
 
   // Persist scoped domain data whenever active account or domain arrays change
   const storageScopeId = activeAccount ? activeAccount.id : null;
+  const domainStateRef = useRef({ whitelist, blacklist, summaries, logs, digest });
+  domainStateRef.current = { whitelist, blacklist, summaries, logs, digest };
 
   useEffect(() => {
-    const prefix = scopePrefix(storageScopeId);
-    try {
-      localStorage.setItem(`${prefix}:whitelist`, JSON.stringify(whitelist));
-      localStorage.setItem(`${prefix}:blacklist`, JSON.stringify(blacklist));
-      localStorage.setItem(`${prefix}:summaries`, JSON.stringify(summaries));
-      localStorage.setItem(`${prefix}:logs`, JSON.stringify(logs));
-      if (digest) {
-        localStorage.setItem(`${prefix}:digest`, JSON.stringify(digest));
-      } else {
-        localStorage.removeItem(`${prefix}:digest`);
-      }
-    } catch {
-      // Ignore storage quota errors
-    }
+    if (loadedScopeRef.current !== storageScopeId) return;
+    saveScopedAccountData(localStorage, storageScopeId, {
+      whitelist,
+      blacklist,
+      summaries,
+      logs,
+      digest,
+    });
   }, [storageScopeId, whitelist, blacklist, summaries, logs, digest]);
 
   // Keep current account's inbox snapshot synced in memory
@@ -209,18 +160,16 @@ export default function App() {
       const data = await fetchGmailUnreadThreads(
         token,
         (loaded, total) => {
-          if (total > 0) {
+          if (total > 0 && (!accountId || activeAccountIdRef.current === accountId)) {
             setLoadingProgress(`Cargando ${loaded}/${total}...`);
           }
         },
         (statusMsg) => {
-          setLoadingProgress(statusMsg);
+          if (!accountId || activeAccountIdRef.current === accountId) {
+            setLoadingProgress(statusMsg);
+          }
         }
       );
-      setThreads(data.threads);
-      setPendingUnreadRefs(data.pendingRefs);
-      setTotalUnreadRemaining(data.totalRemainingCount);
-      setIsRemainingEstimate(data.isRemainingEstimate);
       if (accountId) {
         inboxCacheRef.current.set(accountId, {
           threads: data.threads,
@@ -229,15 +178,25 @@ export default function App() {
           isEstimate: data.isRemainingEstimate,
         });
       }
-      if (data.warningMessage) {
-        setErrorMessage(data.warningMessage);
+      if (!accountId || activeAccountIdRef.current === accountId) {
+        setThreads(data.threads);
+        setPendingUnreadRefs(data.pendingRefs);
+        setTotalUnreadRemaining(data.totalRemainingCount);
+        setIsRemainingEstimate(data.isRemainingEstimate);
+        if (data.warningMessage) {
+          setErrorMessage(data.warningMessage);
+        }
       }
     } catch (err: unknown) {
       const e = err as Error;
-      setErrorMessage(e.message || 'No se pudieron cargar los correos de Gmail.');
+      if (!accountId || activeAccountIdRef.current === accountId) {
+        setErrorMessage(e.message || 'No se pudieron cargar los correos de Gmail.');
+      }
     } finally {
-      setIsLoadingThreads(false);
-      setLoadingProgress(null);
+      if (!accountId || activeAccountIdRef.current === accountId) {
+        setIsLoadingThreads(false);
+        setLoadingProgress(null);
+      }
     }
   }, []);
 
@@ -247,10 +206,6 @@ export default function App() {
     setErrorMessage(null);
     try {
       const data = await fetchImapUnreadThreads(sessionId, 150);
-      setThreads(data.threads);
-      setPendingUnreadRefs([]);
-      setTotalUnreadRemaining(data.totalRemainingCount);
-      setIsRemainingEstimate(false);
       if (accountId) {
         inboxCacheRef.current.set(accountId, {
           threads: data.threads,
@@ -259,20 +214,35 @@ export default function App() {
           isEstimate: false,
         });
       }
+      if (!accountId || activeAccountIdRef.current === accountId) {
+        setThreads(data.threads);
+        setPendingUnreadRefs([]);
+        setTotalUnreadRemaining(data.totalRemainingCount);
+        setIsRemainingEstimate(false);
+      }
     } catch (err: unknown) {
       const e = err as Error;
-      setErrorMessage(e.message || 'No se pudieron cargar los correos IMAP.');
+      if (!accountId || activeAccountIdRef.current === accountId) {
+        setErrorMessage(e.message || 'No se pudieron cargar los correos IMAP.');
+      }
     } finally {
-      setIsLoadingThreads(false);
-      setLoadingProgress(null);
+      if (!accountId || activeAccountIdRef.current === accountId) {
+        setIsLoadingThreads(false);
+        setLoadingProgress(null);
+      }
     }
   }, []);
 
   const activateAccountScope = useCallback((account: ConnectedAccount | null) => {
+    // Synchronously flush current account domain state before switching scope
+    saveScopedAccountData(localStorage, loadedScopeRef.current, domainStateRef.current);
+
     if (!account) {
+      activeAccountIdRef.current = null;
+      loadedScopeRef.current = null;
       setActiveAccountId(null);
       setActiveGoogleEmail(null);
-      const fallback = loadAccountData(null);
+      const fallback = loadScopedAccountData(localStorage, null);
       setWhitelist(fallback.whitelist);
       setBlacklist(fallback.blacklist);
       setSummaries(fallback.summaries);
@@ -285,12 +255,14 @@ export default function App() {
       return;
     }
 
+    activeAccountIdRef.current = account.id;
+    loadedScopeRef.current = account.id;
     setActiveAccountId(account.id);
     if (account.provider === 'gmail') {
       setActiveGoogleEmail(account.email);
     }
 
-    const loaded = loadAccountData(account.id);
+    const loaded = loadScopedAccountData(localStorage, account.id);
     setWhitelist(loaded.whitelist);
     setBlacklist(loaded.blacklist);
     setSummaries(loaded.summaries);
@@ -299,6 +271,8 @@ export default function App() {
     setDigestError(null);
     setDeleteError(null);
     setErrorMessage(null);
+    setIsConfirmOpen(false);
+    setProposedActions([]);
 
     const snapshot = inboxCacheRef.current.get(account.id);
     if (snapshot) {
@@ -316,6 +290,7 @@ export default function App() {
 
   const handleLoadAllUnreadThreads = useCallback(async () => {
     if (pendingUnreadRefs.length === 0 || activeAccount?.provider !== 'gmail') return;
+    const targetAccountId = activeAccount.id;
     const token = getAccessToken(activeAccount.email);
     if (!token) {
       setErrorMessage(
@@ -332,31 +307,54 @@ export default function App() {
         token,
         pendingUnreadRefs,
         (loaded, total) => {
-          setLoadingProgress(`Cargando ${loaded}/${total} restantes...`);
+          if (activeAccountIdRef.current === targetAccountId) {
+            setLoadingProgress(`Cargando ${loaded}/${total} restantes...`);
+          }
         },
         (statusMsg) => {
-          setLoadingProgress(statusMsg);
+          if (activeAccountIdRef.current === targetAccountId) {
+            setLoadingProgress(statusMsg);
+          }
         }
       );
-      setPendingUnreadRefs(extra.remainingUnfetchedRefs);
-      if (extra.threads.length > 0) {
-        setThreads((prev) => {
-          const existingIds = new Set(prev.map((t) => t.threadId));
-          return [
-            ...prev,
-            ...extra.threads.filter((t) => !existingIds.has(t.threadId)),
-          ];
-        });
-      }
-      if (extra.warningMessage) {
-        setErrorMessage(extra.warningMessage);
+      if (activeAccountIdRef.current === targetAccountId) {
+        setPendingUnreadRefs(extra.remainingUnfetchedRefs);
+        if (extra.threads.length > 0) {
+          setThreads((prev) => {
+            const existingIds = new Set(prev.map((t) => t.threadId));
+            return [
+              ...prev,
+              ...extra.threads.filter((t) => !existingIds.has(t.threadId)),
+            ];
+          });
+        }
+        if (extra.warningMessage) {
+          setErrorMessage(extra.warningMessage);
+        }
+      } else {
+        const cachedSnapshot = inboxCacheRef.current.get(targetAccountId);
+        if (cachedSnapshot) {
+          const existingIds = new Set(cachedSnapshot.threads.map((t) => t.threadId));
+          inboxCacheRef.current.set(targetAccountId, {
+            ...cachedSnapshot,
+            pendingRefs: extra.remainingUnfetchedRefs,
+            threads: [
+              ...cachedSnapshot.threads,
+              ...extra.threads.filter((t) => !existingIds.has(t.threadId)),
+            ],
+          });
+        }
       }
     } catch (err: unknown) {
       const e = err as Error;
-      setErrorMessage(e.message || 'No se pudieron cargar todos los correos.');
+      if (activeAccountIdRef.current === targetAccountId) {
+        setErrorMessage(e.message || 'No se pudieron cargar todos los correos.');
+      }
     } finally {
-      setIsLoadingThreads(false);
-      setLoadingProgress(null);
+      if (activeAccountIdRef.current === targetAccountId) {
+        setIsLoadingThreads(false);
+        setLoadingProgress(null);
+      }
     }
   }, [pendingUnreadRefs, activeAccount]);
 
@@ -519,8 +517,13 @@ export default function App() {
 
   const runAnalysisForThreads = async (
     targetThreads: EmailThread[],
-    options?: { initialWarning?: string; skipStartLoading?: boolean }
+    options?: { initialWarning?: string; skipStartLoading?: boolean; targetAccountId?: string | null }
   ) => {
+    const targetAccountId =
+      options?.targetAccountId !== undefined
+        ? options.targetAccountId
+        : activeAccountIdRef.current;
+
     if (!options?.skipStartLoading) {
       setErrorMessage(options?.initialWarning || null);
       setIsAnalyzing(true);
@@ -569,7 +572,9 @@ export default function App() {
       }
 
       if (externalThreads.length === 1) {
-        setAnalysisProgress('Analizando 1 hilo con Gemini...');
+        if (activeAccountIdRef.current === targetAccountId) {
+          setAnalysisProgress('Analizando 1 hilo con Gemini...');
+        }
         const t = externalThreads[0];
         const analysis = await analyzeEmailWithGemini({
           remitente: t.from,
@@ -589,9 +594,11 @@ export default function App() {
 
         let processedCount = 0;
         let stopRemainingWaves = false;
-        setAnalysisProgress(
-          `Analizando 0 de ${externalThreads.length} hilos con Gemini...`
-        );
+        if (activeAccountIdRef.current === targetAccountId) {
+          setAnalysisProgress(
+            `Analizando 0 de ${externalThreads.length} hilos con Gemini...`
+          );
+        }
 
         const analyzeChunkWithRetry = async (chunk: EmailThread[]) => {
           const payload = chunk.map((t) => ({
@@ -614,14 +621,17 @@ export default function App() {
         };
 
         for (let i = 0; i < chunks.length && !stopRemainingWaves; i += CONCURRENT_BATCHES) {
+          if (activeAccountIdRef.current !== targetAccountId) break;
           const wave = chunks.slice(i, i + CONCURRENT_BATCHES);
           const waveSettled = await Promise.allSettled(
             wave.map(async (chunk) => {
               const batchResults = await analyzeChunkWithRetry(chunk);
               processedCount += chunk.length;
-              setAnalysisProgress(
-                `Analizando ${Math.min(processedCount, externalThreads.length)} de ${externalThreads.length} hilos...`
-              );
+              if (activeAccountIdRef.current === targetAccountId) {
+                setAnalysisProgress(
+                  `Analizando ${Math.min(processedCount, externalThreads.length)} de ${externalThreads.length} hilos...`
+                );
+              }
               return { chunk, batchResults };
             })
           );
@@ -647,6 +657,10 @@ export default function App() {
             await pause(900);
           }
         }
+      }
+
+      if (activeAccountIdRef.current !== targetAccountId) {
+        return;
       }
 
       // Inspect links on phishing & medium/high-risk items and flag likely false positives
@@ -689,6 +703,7 @@ export default function App() {
       if (tasksToInspect.length > 0) {
         const LINK_CONCURRENCY = 4;
         for (let i = 0; i < tasksToInspect.length; i += LINK_CONCURRENCY) {
+          if (activeAccountIdRef.current !== targetAccountId) return;
           const slice = tasksToInspect.slice(i, i + LINK_CONCURRENCY);
           setAnalysisProgress(
             `Verificando enlaces sospechosos (${Math.min(i + slice.length, tasksToInspect.length)}/${tasksToInspect.length})...`
@@ -717,6 +732,10 @@ export default function App() {
             })
           );
         }
+      }
+
+      if (activeAccountIdRef.current !== targetAccountId) {
+        return;
       }
 
       // Persist analyzed categories onto inbox threads so Phishing / Spam / Relevantes filters work immediately
@@ -749,6 +768,7 @@ export default function App() {
         setErrorMessage('No se encontraron correos pendientes por clasificar.');
       }
     } catch (err: unknown) {
+      if (activeAccountIdRef.current !== targetAccountId) return;
       const e = err as Error;
       if (actions.length > 0) {
         setProposedActions(actions);
@@ -763,6 +783,7 @@ export default function App() {
 
   const handleRunBatchTriage = async () => {
     setErrorMessage(null);
+    const targetAccountId = activeAccountIdRef.current;
     let combinedThreads = threads;
     let downloadWarning: string | undefined;
 
@@ -784,12 +805,21 @@ export default function App() {
           token,
           pendingUnreadRefs,
           (loaded, total) => {
-            setAnalysisProgress(`Descargando correos restantes (${loaded}/${total})...`);
+            if (activeAccountIdRef.current === targetAccountId) {
+              setAnalysisProgress(`Descargando correos restantes (${loaded}/${total})...`);
+            }
           },
           (statusMsg) => {
-            setAnalysisProgress(statusMsg);
+            if (activeAccountIdRef.current === targetAccountId) {
+              setAnalysisProgress(statusMsg);
+            }
           }
         );
+        if (activeAccountIdRef.current !== targetAccountId) {
+          setIsAnalyzing(false);
+          setAnalysisProgress(null);
+          return;
+        }
         downloadWarning = extra.warningMessage;
         setPendingUnreadRefs(extra.remainingUnfetchedRefs);
 
@@ -806,7 +836,9 @@ export default function App() {
         const e = err as Error;
         setIsAnalyzing(false);
         setAnalysisProgress(null);
-        setErrorMessage(e.message || 'No se pudieron descargar los correos pendientes.');
+        if (activeAccountIdRef.current === targetAccountId) {
+          setErrorMessage(e.message || 'No se pudieron descargar los correos pendientes.');
+        }
         return;
       }
     }
@@ -815,13 +847,16 @@ export default function App() {
     if (pending.length === 0) {
       setIsAnalyzing(false);
       setAnalysisProgress(null);
-      if (downloadWarning) setErrorMessage(downloadWarning);
+      if (downloadWarning && activeAccountIdRef.current === targetAccountId) {
+        setErrorMessage(downloadWarning);
+      }
       return;
     }
 
     await runAnalysisForThreads(pending, {
       initialWarning: downloadWarning,
       skipStartLoading: true,
+      targetAccountId,
     });
   };
 
@@ -910,6 +945,9 @@ export default function App() {
       return;
     }
 
+    const targetAccount = activeAccount;
+    const targetAccountId = targetAccount.id;
+
     setIsExecuting(true);
     setErrorMessage(null);
 
@@ -932,21 +970,23 @@ export default function App() {
 
       setExecutionProgress(`Aplicando 0/${confirmed.length}...`);
 
-      if (activeAccount.provider === 'gmail') {
-        const token = getAccessToken(activeAccount.email);
+      if (targetAccount.provider === 'gmail') {
+        const token = getAccessToken(targetAccount.email);
         if (!token) {
           throw new Error(
             'Tu sesión de Google expiró. Vuelve a conectar con Google para aplicar los cambios.'
           );
         }
         apiRes = await executeGmailActions(token, actionPayload, (done, total) => {
-          setExecutionProgress(`Aplicando ${done}/${total}...`);
+          if (activeAccountIdRef.current === targetAccountId) {
+            setExecutionProgress(`Aplicando ${done}/${total}...`);
+          }
         });
       } else {
-        if (!activeAccount.imapSessionId) {
+        if (!targetAccount.imapSessionId) {
           throw new Error('La sesión IMAP expiró. Vuelve a conectar la cuenta.');
         }
-        apiRes = await executeImapActions(activeAccount.imapSessionId, actionPayload);
+        apiRes = await executeImapActions(targetAccount.imapSessionId, actionPayload);
       }
 
       if (apiRes.labelCreated) {
@@ -963,7 +1003,7 @@ export default function App() {
         apiRes.results.filter((r) => r.ok).map((r) => r.threadId)
       );
       const failedResults = apiRes.results.filter((r) => !r.ok);
-      if (failedResults.length > 0) {
+      if (failedResults.length > 0 && activeAccountIdRef.current === targetAccountId) {
         setErrorMessage(
           failedResults[0].error ||
             `No se pudieron actualizar ${failedResults.length} hilo(s) en la bandeja.`
@@ -1010,7 +1050,7 @@ export default function App() {
             enlace: item.permalink,
             fecha: item.receivedAt || formatMexicanDateTime(),
             receivedTimestamp: item.receivedTimestamp ?? Date.now(),
-            provider: activeAccount.provider,
+            provider: targetAccount.provider,
             dateKey: todayKey,
             origen: item.isWhitelisted ? 'lista_blanca' : 'gemini',
             categoria: item.categoria,
@@ -1018,26 +1058,8 @@ export default function App() {
         }
       }
 
-      if (phishingToBlacklist.length > 0) {
-        setBlacklist((prev) =>
-          registerPhishingBlacklistEntries(prev, phishingToBlacklist, todayKey, whitelist)
-        );
-      }
-
-      if (newSummaries.length > 0) {
-        setSummaries((prev) => {
-          const existingThreadIds = new Set(prev.map((s) => s.threadId));
-          const uniqueNew = newSummaries.filter(
-            (s) => !existingThreadIds.has(s.threadId)
-          );
-          return [...uniqueNew, ...prev];
-        });
-      }
-
-      appendLogs(newLogs);
-
       const confirmedByThread = new Map(confirmed.map((c) => [c.threadId, c]));
-      setThreads((list) =>
+      const applyThreadUpdates = (list: EmailThread[]): EmailThread[] =>
         list.map((t) => {
           if (!successfulIds.has(t.threadId)) return t;
           const actItem = confirmedByThread.get(t.threadId);
@@ -1066,21 +1088,80 @@ export default function App() {
             };
           }
           return t;
-        })
-      );
+        });
 
-      if (successfulIds.size > 0) {
-        setTotalUnreadRemaining((prev) =>
-          prev === null ? null : Math.max(0, prev - successfulIds.size)
+      if (activeAccountIdRef.current === targetAccountId) {
+        if (phishingToBlacklist.length > 0) {
+          setBlacklist((prev) =>
+            registerPhishingBlacklistEntries(prev, phishingToBlacklist, todayKey, whitelist)
+          );
+        }
+
+        if (newSummaries.length > 0) {
+          setSummaries((prev) => {
+            const existingThreadIds = new Set(prev.map((s) => s.threadId));
+            const uniqueNew = newSummaries.filter(
+              (s) => !existingThreadIds.has(s.threadId)
+            );
+            return [...uniqueNew, ...prev];
+          });
+        }
+
+        appendLogs(newLogs);
+        setThreads(applyThreadUpdates);
+
+        if (successfulIds.size > 0) {
+          setTotalUnreadRemaining((prev) =>
+            prev === null ? null : Math.max(0, prev - successfulIds.size)
+          );
+        }
+
+        setIsConfirmOpen(false);
+        setProposedActions([]);
+      } else {
+        // User switched accounts while actions were in flight: persist strictly to targetAccountId
+        const scoped = loadScopedAccountData(localStorage, targetAccountId);
+        const updatedBlacklist =
+          phishingToBlacklist.length > 0
+            ? registerPhishingBlacklistEntries(
+                scoped.blacklist,
+                phishingToBlacklist,
+                todayKey,
+                scoped.whitelist
+              )
+            : scoped.blacklist;
+        const existingThreadIds = new Set(scoped.summaries.map((s) => s.threadId));
+        const uniqueNewSummaries = newSummaries.filter(
+          (s) => !existingThreadIds.has(s.threadId)
         );
+        const stampedLogs: ActivityLogEntry[] = newLogs.map((entry, idx) => ({
+          ...entry,
+          id: `log-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        }));
+        saveScopedAccountData(localStorage, targetAccountId, {
+          ...scoped,
+          blacklist: updatedBlacklist,
+          summaries: [...uniqueNewSummaries, ...scoped.summaries],
+          logs: [...stampedLogs, ...scoped.logs],
+        });
+        const cachedSnapshot = inboxCacheRef.current.get(targetAccountId);
+        if (cachedSnapshot) {
+          inboxCacheRef.current.set(targetAccountId, {
+            ...cachedSnapshot,
+            threads: applyThreadUpdates(cachedSnapshot.threads),
+            totalRemaining:
+              cachedSnapshot.totalRemaining === null
+                ? null
+                : Math.max(0, cachedSnapshot.totalRemaining - successfulIds.size),
+          });
+        }
       }
-
-      setIsConfirmOpen(false);
-      setProposedActions([]);
     } catch (err: unknown) {
       const e = err as Error;
-      setErrorMessage(e.message || 'No se pudieron aplicar las acciones.');
-      setIsConfirmOpen(false);
+      if (activeAccountIdRef.current === targetAccountId) {
+        setErrorMessage(e.message || 'No se pudieron aplicar las acciones.');
+        setIsConfirmOpen(false);
+      }
     } finally {
       setIsExecuting(false);
       setExecutionProgress(null);
@@ -1089,18 +1170,31 @@ export default function App() {
 
   const handleGenerateDigest = async () => {
     if (summaries.length === 0) return;
+    const targetAccountId = activeAccountIdRef.current;
+    const snapshotSummaries = summaries;
     setIsGeneratingDigest(true);
     setDigestError(null);
     try {
-      const lines = await generateDailyDigestReport(summaries);
-      setDigest({
+      const lines = await generateDailyDigestReport(snapshotSummaries);
+      const report: DailyDigestReport = {
         lines,
         generatedAt: formatMexicanDateTime(),
-        itemCount: summaries.length,
-      });
+        itemCount: snapshotSummaries.length,
+      };
+      if (activeAccountIdRef.current === targetAccountId) {
+        setDigest(report);
+      } else {
+        const scoped = loadScopedAccountData(localStorage, targetAccountId);
+        saveScopedAccountData(localStorage, targetAccountId, {
+          ...scoped,
+          digest: report,
+        });
+      }
     } catch (err: unknown) {
       const e = err as Error;
-      setDigestError(e.message || 'No se pudo generar el resumen de 6 líneas.');
+      if (activeAccountIdRef.current === targetAccountId) {
+        setDigestError(e.message || 'No se pudo generar el resumen de 6 líneas.');
+      }
     } finally {
       setIsGeneratingDigest(false);
     }
@@ -1111,20 +1205,22 @@ export default function App() {
     _label: string
   ) => {
     if (itemsToDelete.length === 0) return;
+    const targetAccount = activeAccount;
+    const targetAccountId = targetAccount ? targetAccount.id : null;
     setIsDeletingFromMailbox(true);
     setDeleteError(null);
 
     try {
       const deletedThreadIds = new Set<string>();
 
-      if (activeAccount) {
+      if (targetAccount) {
         const mailboxActions = itemsToDelete.map((item) => ({
           threadId: item.threadId,
           action: 'TRASH' as const,
         }));
 
-        if (activeAccount.provider === 'gmail') {
-          const token = getAccessToken(activeAccount.email);
+        if (targetAccount.provider === 'gmail') {
+          const token = getAccessToken(targetAccount.email);
           if (!token) {
             throw new Error(
               'Tu sesión de Google expiró. Vuelve a conectar con Google para mover los correos a la Papelera de Gmail.'
@@ -1140,15 +1236,15 @@ export default function App() {
               firstFail.error || 'No se pudieron mover los correos a la Papelera de Gmail.'
             );
           }
-          if (firstFail) {
+          if (firstFail && activeAccountIdRef.current === targetAccountId) {
             setDeleteError(
               `Se movieron ${deletedThreadIds.size} correo(s) a Papelera, pero ${
                 itemsToDelete.length - deletedThreadIds.size
               } fallaron: ${firstFail.error || 'Error de Gmail'}.`
             );
           }
-        } else if (activeAccount.provider === 'imap' && activeAccount.imapSessionId) {
-          const res = await executeImapActions(activeAccount.imapSessionId, mailboxActions);
+        } else if (targetAccount.provider === 'imap' && targetAccount.imapSessionId) {
+          const res = await executeImapActions(targetAccount.imapSessionId, mailboxActions);
           for (const r of res.results) {
             if (r.ok) deletedThreadIds.add(r.threadId);
           }
@@ -1166,32 +1262,60 @@ export default function App() {
       }
 
       if (deletedThreadIds.size > 0) {
-        setSummaries((prev) =>
-          prev.filter((s) => !deletedThreadIds.has(s.threadId))
-        );
-        setThreads((prev) =>
-          prev.map((t) =>
-            deletedThreadIds.has(t.threadId) ? { ...t, status: 'trashed' as const } : t
-          )
-        );
         const nowTime = formatMexicanTime();
-        appendLogs(
-          itemsToDelete
-            .filter((item) => deletedThreadIds.has(item.threadId))
-            .map((item) => ({
-              timestamp: nowTime,
-              tag: 'ELIMINADO DE BANDEJA',
-              from: item.remitente,
-              subject: item.asunto,
-              detail: activeAccount
-                ? `Movido a Papelera en ${activeAccount.provider === 'gmail' ? 'Gmail' : 'IMAP'} desde Resumen Diario.`
-                : 'Eliminado del Resumen Diario local.',
-            }))
-        );
+        const deletionLogs = itemsToDelete
+          .filter((item) => deletedThreadIds.has(item.threadId))
+          .map((item) => ({
+            timestamp: nowTime,
+            tag: 'ELIMINADO DE BANDEJA' as const,
+            from: item.remitente,
+            subject: item.asunto,
+            detail: targetAccount
+              ? `Movido a Papelera en ${targetAccount.provider === 'gmail' ? 'Gmail' : 'IMAP'} desde Resumen Diario.`
+              : 'Eliminado del Resumen Diario local.',
+          }));
+
+        if (activeAccountIdRef.current === targetAccountId) {
+          setSummaries((prev) =>
+            prev.filter((s) => !deletedThreadIds.has(s.threadId))
+          );
+          setThreads((prev) =>
+            prev.map((t) =>
+              deletedThreadIds.has(t.threadId) ? { ...t, status: 'trashed' as const } : t
+            )
+          );
+          appendLogs(deletionLogs);
+        } else {
+          const scoped = loadScopedAccountData(localStorage, targetAccountId);
+          const stampedLogs: ActivityLogEntry[] = deletionLogs.map((entry, idx) => ({
+            ...entry,
+            id: `log-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          }));
+          saveScopedAccountData(localStorage, targetAccountId, {
+            ...scoped,
+            summaries: scoped.summaries.filter((s) => !deletedThreadIds.has(s.threadId)),
+            logs: [...stampedLogs, ...scoped.logs],
+          });
+          if (targetAccountId) {
+            const cachedSnapshot = inboxCacheRef.current.get(targetAccountId);
+            if (cachedSnapshot) {
+              inboxCacheRef.current.set(targetAccountId, {
+                ...cachedSnapshot,
+                threads: cachedSnapshot.threads.map((t) =>
+                  deletedThreadIds.has(t.threadId)
+                    ? { ...t, status: 'trashed' as const }
+                    : t
+                ),
+              });
+            }
+          }
+        }
       }
     } catch (err: unknown) {
       const e = err as Error;
-      setDeleteError(e.message || 'No se pudieron eliminar los correos seleccionados.');
+      if (activeAccountIdRef.current === targetAccountId) {
+        setDeleteError(e.message || 'No se pudieron eliminar los correos seleccionados.');
+      }
     } finally {
       setIsDeletingFromMailbox(false);
     }
@@ -1241,7 +1365,7 @@ export default function App() {
     setBlacklist((prev) => prev.filter((b) => b.id !== id));
   };
 
-  // KPI metrics
+  // KPI metrics scoped strictly to the currently selected account
   const kpiPending = useMemo(
     () =>
       threads.filter(
@@ -1249,16 +1373,28 @@ export default function App() {
       ).length,
     [threads]
   );
-  const kpiThreatSpam = useMemo(
-    () =>
-      logs.filter(
-        (l) =>
-          l.tag === 'ELIMINADO - PHISHING' ||
-          l.tag === 'LISTA NEGRA' ||
-          l.tag === 'SPAM - PROMOCIÓN'
-      ).length,
-    [logs]
+  const { summarizedCount: kpiSummarized, filteredThreatSpamCount: kpiThreatSpam } = useMemo(
+    () => getAccountMetricsSummary(summaries, logs),
+    [summaries, logs]
   );
+
+  const accountStatsById = useMemo(() => {
+    const map: Record<
+      string,
+      { summarizedCount: number; filteredThreatSpamCount: number }
+    > = {};
+    for (const acc of accounts) {
+      if (acc.id === activeAccountId) {
+        map[acc.id] = {
+          summarizedCount: kpiSummarized,
+          filteredThreatSpamCount: kpiThreatSpam,
+        };
+      } else {
+        map[acc.id] = readAccountQuickStats(localStorage, acc.id);
+      }
+    }
+    return map;
+  }, [accounts, activeAccountId, kpiSummarized, kpiThreatSpam]);
 
   const sectionTitleMap: Record<NavSection, string> = {
     inbox: 'Bandeja y Triaje',
@@ -1271,12 +1407,13 @@ export default function App() {
   const activeProvider: MailProviderType = activeAccount?.provider || 'gmail';
 
   return (
-    <div id="top" className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <div id="top" className="min-h-screen flex flex-col text-slate-900">
       <TopBar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
         accounts={accounts}
         activeAccount={activeAccount}
+        accountStatsById={accountStatsById}
         isLoggingIn={isLoggingIn}
         onAddGoogleAccount={() => void handleAddGoogleAccount()}
         onOpenImapModal={() => {
@@ -1287,52 +1424,64 @@ export default function App() {
         onDisconnectAccount={(id) => void handleDisconnectAccount(id)}
       />
 
-      <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-6 space-y-6">
+      <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
         {/* Page Header & Breadcrumb */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-1">
           <div>
             <p className="text-xs font-medium text-slate-500">
-              Espacio de trabajo · {sectionTitleMap[activeSection]}
+              Espacio de trabajo <span aria-hidden="true">·</span> {sectionTitleMap[activeSection]}
             </p>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 mt-1">
+            <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-slate-950 mt-1">
               {sectionTitleMap[activeSection]}
             </h1>
           </div>
-          <p className="text-xs text-slate-500 font-mono">
+          <p className="text-xs text-slate-500 font-mono tabular-nums">
             {activeAccount
               ? `${activeAccount.provider === 'gmail' ? 'Gmail' : 'IMAP'}: ${activeAccount.email}`
               : 'Cuenta: Sin conectar'}{' '}
-            · Etiqueta: {LABEL_NAME}
+            <span aria-hidden="true">·</span> Etiqueta: {LABEL_NAME}
           </p>
         </div>
 
-        {/* Single-Elevation 4-Column KPI Strip */}
-        <div className="bg-slate-200 border border-slate-200 rounded-xl overflow-hidden grid grid-cols-2 lg:grid-cols-4 gap-px">
-          <div className="bg-white px-5 py-4">
-            <p className="text-xs text-slate-500">Faltan por resumir (no leídos)</p>
-            <p className="font-display text-2xl font-bold tabular-nums text-slate-900 mt-1">
+        {/* Single-Elevation 4-Column KPI Strip (per active account) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+          <div className="bg-white border border-slate-200/85 rounded-2xl px-5 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <p className="text-xs font-medium text-slate-500">Faltan por resumir</p>
+            <p className="font-display text-2xl sm:text-[28px] font-bold tabular-nums tracking-tight text-slate-950 mt-1.5">
               {totalUnreadRemaining !== null
                 ? `${isRemainingEstimate ? '~' : ''}${totalUnreadRemaining}`
                 : kpiPending}
             </p>
+            <p className="text-[11px] text-slate-400 mt-1">No leídos en bandeja</p>
           </div>
-          <div className="bg-white px-5 py-4">
-            <p className="text-xs text-slate-500">Lista blanca / negra</p>
-            <p className="font-display text-2xl font-bold tabular-nums text-slate-900 mt-1">
-              {whitelist.length} / {blacklist.length}
+          <div className="bg-white border border-slate-200/85 rounded-2xl px-5 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <p className="text-xs font-medium text-slate-500">Lista blanca / negra</p>
+            <p className="font-display text-2xl sm:text-[28px] font-bold tabular-nums tracking-tight text-slate-950 mt-1.5">
+              {whitelist.length} <span className="text-slate-300 font-normal">/</span> {blacklist.length}
             </p>
+            <p className="text-[11px] text-slate-400 mt-1">Reglas de esta cuenta</p>
           </div>
-          <div className="bg-white px-5 py-4">
-            <p className="text-xs text-slate-500">Correos resumidos</p>
-            <p className="font-display text-2xl font-bold tabular-nums text-slate-900 mt-1">
-              {summaries.length}
+          <div className="bg-white border border-slate-200/85 rounded-2xl px-5 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <p className="text-xs font-medium text-slate-500">Correos resumidos</p>
+            <p
+              className="font-display text-2xl sm:text-[28px] font-bold tabular-nums tracking-tight text-blue-700 mt-1.5"
+              data-testid="kpi-summarized"
+            >
+              {kpiSummarized}
             </p>
+            <p className="text-[11px] text-slate-400 mt-1">Listos en Resumen Diario</p>
           </div>
-          <div className="bg-white px-5 py-4">
-            <p className="text-xs text-slate-500">Phishing y spam filtrados</p>
-            <p className="font-display text-2xl font-bold tabular-nums text-slate-900 mt-1">
+          <div className="bg-white border border-slate-200/85 rounded-2xl px-5 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <p className="text-xs font-medium text-slate-500">Phishing y spam filtrados</p>
+            <p
+              className={`font-display text-2xl sm:text-[28px] font-bold tabular-nums tracking-tight mt-1.5 ${
+                kpiThreatSpam > 0 ? 'text-rose-700' : 'text-slate-950'
+              }`}
+              data-testid="kpi-threat-spam"
+            >
               {kpiThreatSpam}
             </p>
+            <p className="text-[11px] text-slate-400 mt-1">Amenazas y promociones</p>
           </div>
         </div>
 

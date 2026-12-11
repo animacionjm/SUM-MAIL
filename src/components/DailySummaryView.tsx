@@ -121,10 +121,10 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
   return (
     <section aria-label="Resumen Diario" className="space-y-5">
       {/* 6-line Executive Summary Card */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+      <div className="bg-gradient-to-br from-blue-50/55 via-white to-slate-50/60 border border-blue-200/75 rounded-2xl p-6 shadow-[0_1px_3px_rgba(15,23,42,0.03)] space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-semibold text-slate-900">
+            <h2 className="font-display text-base font-semibold text-slate-950">
               Resumen ejecutivo de lo más importante (6 líneas)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -135,7 +135,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
             type="button"
             disabled={isGeneratingDigest || summaries.length === 0}
             onClick={onGenerateDigest}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 rounded-xl shadow-[0_1px_2px_rgba(37,99,235,0.2)] hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             {isGeneratingDigest ? (
               <>
@@ -156,7 +156,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
         {digestError && (
           <div
             role="alert"
-            className="bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2"
+            className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 text-xs text-red-900 flex items-start gap-2"
           >
             <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
             <span>{digestError}</span>
@@ -164,20 +164,23 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
         )}
 
         {digest && digest.lines.length > 0 ? (
-          <div className="bg-blue-50/40 border border-blue-200/80 rounded-lg p-4 space-y-2">
-            <ol className="space-y-1.5 text-sm text-slate-800 list-decimal list-inside">
+          <div className="bg-white/90 border border-blue-100 rounded-xl p-4 sm:p-5 space-y-3">
+            <ol className="space-y-2.5 text-sm text-slate-800">
               {digest.lines.slice(0, 6).map((line, index) => (
-                <li key={index} className="leading-relaxed">
-                  {line.replace(/^\s*(?:\d+[.)]\s*|[-•*]\s*)/, '')}
+                <li key={index} className="flex items-start gap-3 leading-relaxed">
+                  <span className="font-mono text-xs font-semibold text-blue-700 tabular-nums pt-0.5 shrink-0">
+                    {String(index + 1).padStart(2, '0')}.
+                  </span>
+                  <span>{line.replace(/^\s*(?:\d+[.)]\s*|[-•*]\s*)/, '')}</span>
                 </li>
               ))}
             </ol>
-            <p className="text-[11px] font-mono text-slate-500 pt-1">
-              Generado: {digest.generatedAt} · {digest.itemCount} correo(s) evaluado(s)
+            <p className="text-[11px] font-mono text-slate-400 pt-2 border-t border-slate-100 tabular-nums">
+              Generado: {digest.generatedAt} <span aria-hidden="true">·</span> {digest.itemCount} correo(s) evaluado(s)
             </p>
           </div>
         ) : (
-          <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-3">
+          <p className="text-xs text-slate-500 bg-white/80 border border-slate-200/80 rounded-xl px-4 py-3.5">
             {summaries.length === 0
               ? 'Cuando resumas correos desde Bandeja, podrás generar aquí tu resumen ejecutivo de 6 líneas.'
               : 'Haz clic en "Generar resumen de 6 líneas" para obtener la síntesis prioritaria de tus correos guardados.'}
@@ -186,10 +189,10 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
       </div>
 
       {/* Filter, sort & real delete toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+      <div className="bg-white border border-slate-200/85 rounded-2xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
         <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3 flex-1">
-            <div className="relative flex-1 min-w-[200px] max-w-xs">
+            <div className="relative flex-1 min-w-[235px] max-w-xs">
               <label htmlFor="summary-search" className="sr-only">
                 Buscar en el resumen diario
               </label>
@@ -202,13 +205,13 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Buscar por asunto, remitente..."
-                className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                placeholder="Buscar asunto o remitente..."
+                className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
             </div>
 
             <div
-              className="inline-flex flex-wrap items-center p-1 bg-slate-100 rounded-lg"
+              className="inline-flex flex-wrap items-center p-1 bg-slate-100/90 rounded-xl gap-0.5"
               role="group"
               aria-label="Filtrar resumen diario"
             >
@@ -224,9 +227,9 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setOriginFilter(tab.id)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
                     originFilter === tab.id
-                      ? 'bg-white text-slate-900 shadow-sm'
+                      ? 'bg-white text-slate-950 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -238,9 +241,9 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
             <button
               type="button"
               onClick={() => setSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200/90 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
+              <ArrowUpDown className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
               <span>
                 {sortOrder === 'newest' ? 'Más reciente primero' : 'Más antiguo primero'}
               </span>
@@ -252,12 +255,12 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
               type="button"
               onClick={handleCopyMarkdown}
               disabled={filtered.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200/90 rounded-xl hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
             >
               {copied ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
               ) : (
-                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                <Copy className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
               )}
               <span>{copied ? 'Copiado' : 'Copiar Markdown'}</span>
             </button>
@@ -269,7 +272,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
                 onClick={() =>
                   setPendingDelete({ mode: 'informative', items: informativeItems })
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-amber-800 bg-amber-50/90 border border-amber-200 rounded-xl hover:bg-amber-100 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Eliminar solo informativos ({informativeItems.length})</span>
@@ -281,7 +284,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
                 type="button"
                 disabled={isDeletingFromMailbox}
                 onClick={() => setPendingDelete({ mode: 'all', items: summaries })}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-xl hover:bg-red-50 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Eliminar todos ({summaries.length})</span>
@@ -295,7 +298,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
           <div
             role="alertdialog"
             aria-label="Confirmar eliminación en correo"
-            className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+            className="bg-red-50/90 border border-red-200 rounded-xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
           >
             <div className="text-xs text-red-900">
               <p className="font-semibold">
@@ -316,7 +319,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
                 type="button"
                 disabled={isDeletingFromMailbox}
                 onClick={() => setPendingDelete(null)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
               >
                 Cancelar
               </button>
@@ -324,7 +327,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
                 type="button"
                 disabled={isDeletingFromMailbox}
                 onClick={() => void handleConfirmDelete()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-red-700 rounded-md hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-red-700 rounded-lg hover:bg-red-800 disabled:opacity-50 cursor-pointer"
               >
                 {isDeletingFromMailbox ? (
                   <>
@@ -345,7 +348,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
         {deleteError && (
           <div
             role="alert"
-            className="bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2"
+            className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 text-xs text-red-900 flex items-start gap-2"
           >
             <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
             <span>{deleteError}</span>
@@ -354,10 +357,10 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
       </div>
 
       {/* Saved summaries list */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+      <div className="bg-white border border-slate-200/85 rounded-2xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="px-6 py-4 border-b border-slate-200/80 bg-slate-50/50 flex items-center justify-between">
           <div>
-            <h2 className="font-display text-base font-semibold text-slate-900">
+            <h2 className="font-display text-base font-semibold text-slate-950">
               Correos Resumidos ({filtered.length})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -367,9 +370,11 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
         </div>
 
         {filtered.length === 0 ? (
-          <div className="px-6 py-12 text-center">
-            <FileText className="w-8 h-8 text-slate-300 mx-auto mb-3" aria-hidden="true" />
-            <p className="text-sm font-medium text-slate-900">
+          <div className="px-6 py-14 text-center">
+            <div className="w-11 h-11 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto mb-3">
+              <FileText className="w-5 h-5 text-slate-400" aria-hidden="true" />
+            </div>
+            <p className="text-sm font-semibold text-slate-900">
               {summaries.length === 0
                 ? 'Aún no hay correos en tu Resumen Diario'
                 : 'No hay coincidencias con tu búsqueda'}
@@ -383,14 +388,14 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
               <button
                 type="button"
                 onClick={onGoToInbox}
-                className="mt-4 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                className="mt-5 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-xl hover:bg-blue-700 transition-colors cursor-pointer"
               >
                 Ir a Bandeja
               </button>
             )}
           </div>
         ) : (
-          <ul className="divide-y divide-slate-200" data-testid="summary-list">
+          <ul className="divide-y divide-slate-100" data-testid="summary-list">
             {filtered.map((item) => {
               const effectiveCategory = getEffectiveCategory(item);
               const isImportant = effectiveCategory === 'IMPORTANTE';
@@ -398,24 +403,25 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
               return (
                 <li
                   key={item.id}
-                  className={`px-6 py-4 transition-colors ${
+                  className={`px-6 py-5 transition-colors ${
                     isImportant
-                      ? 'border-l-4 border-l-blue-600 bg-blue-50/25 hover:bg-blue-50/40'
-                      : 'hover:bg-slate-50/70'
+                      ? 'bg-blue-50/35 hover:bg-blue-50/55'
+                      : 'hover:bg-slate-50/80'
                   }`}
                 >
-                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2.5">
                         {isImportant ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-bold tracking-wider uppercase shrink-0">
+                          <span className="text-xs font-extrabold tracking-wider uppercase text-blue-700 shrink-0">
                             IMPORTANTE
                           </span>
                         ) : (
-                          <span className="text-[11px] font-normal text-slate-400 uppercase tracking-normal shrink-0">
+                          <span className="text-[11px] font-normal text-slate-400 shrink-0">
                             Informativo
                           </span>
                         )}
+                        <span className="text-slate-300" aria-hidden="true">·</span>
                         <h3
                           className={`text-sm truncate ${
                             isImportant
@@ -440,7 +446,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3 shrink-0">
+                    <div className="flex items-center gap-3.5 shrink-0">
                       {item.provider !== 'imap' && item.enlace.startsWith('https://') && (
                         <a
                           href={item.enlace}
