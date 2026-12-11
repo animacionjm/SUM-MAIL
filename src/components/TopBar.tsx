@@ -1,6 +1,15 @@
-import React, { useState } from 'react';
-import { Menu, X, LogOut } from 'lucide-react';
-import { User } from 'firebase/auth';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  LogOut,
+  MailPlus,
+  Menu,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { ConnectedAccount } from '../types/mail';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
 export type NavSection = 'inbox' | 'summary' | 'whitelist' | 'blacklist' | 'logs';
@@ -8,11 +17,13 @@ export type NavSection = 'inbox' | 'summary' | 'whitelist' | 'blacklist' | 'logs
 interface TopBarProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
-  user: User | null;
-  hasGmailToken: boolean;
+  accounts: ConnectedAccount[];
+  activeAccount: ConnectedAccount | null;
   isLoggingIn: boolean;
-  onSignIn: () => void;
-  onSignOut: () => void;
+  onAddGoogleAccount: () => void;
+  onOpenImapModal: () => void;
+  onSwitchAccount: (accountId: string) => void;
+  onDisconnectAccount: (accountId: string) => void;
 }
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string }> = [
@@ -26,13 +37,28 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string }> = [
 export const TopBar: React.FC<TopBarProps> = ({
   activeSection,
   onSelectSection,
-  user,
-  hasGmailToken,
+  accounts,
+  activeAccount,
   isLoggingIn,
-  onSignIn,
-  onSignOut,
+  onAddGoogleAccount,
+  onOpenImapModal,
+  onSwitchAccount,
+  onDisconnectAccount,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [accountMenuOpen]);
 
   const handleNav = (id: NavSection) => {
     onSelectSection(id);
@@ -98,28 +124,145 @@ export const TopBar: React.FC<TopBarProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: Single primary account action */}
-        <div className="flex items-center gap-3 shrink-0">
-          {user && hasGmailToken ? (
-            <div className="flex items-center gap-3">
-              <span className="hidden sm:inline text-sm text-slate-700 truncate max-w-[180px]">
-                {user.email}
-              </span>
+        {/* Zone 3: Multi-account fast switcher or Connect buttons */}
+        <div className="flex items-center gap-2 shrink-0" ref={dropdownRef}>
+          {activeAccount ? (
+            <div className="relative">
               <button
                 type="button"
-                onClick={onSignOut}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600"
+                onClick={() => setAccountMenuOpen((prev) => !prev)}
+                aria-expanded={accountMenuOpen}
+                aria-haspopup="menu"
+                aria-label="Cambiar cuenta de correo"
+                className="inline-flex items-center gap-2 px-3 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer max-w-[230px]"
               >
-                <LogOut className="w-4 h-4" aria-hidden="true" />
-                <span>Desconectar</span>
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-blue-700 shrink-0">
+                  {activeAccount.provider === 'gmail' ? 'Gmail' : 'IMAP'}
+                </span>
+                <span className="truncate">{activeAccount.email}</span>
+                <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
               </button>
+
+              {accountMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Cuentas conectadas"
+                  className="absolute right-0 mt-2 w-72 bg-white border border-slate-200 rounded-xl shadow-lg py-2 z-50"
+                >
+                  <div className="px-3.5 py-1.5 border-b border-slate-100">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      Cuentas conectadas ({accounts.length})
+                    </p>
+                  </div>
+
+                  <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                    {accounts.map((acc) => {
+                      const isCurrent = acc.id === activeAccount.id;
+                      return (
+                        <div
+                          key={acc.id}
+                          className={`flex items-center justify-between gap-2 px-3.5 py-2.5 ${
+                            isCurrent ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              onSwitchAccount(acc.id);
+                              setAccountMenuOpen(false);
+                            }}
+                            className="flex-1 min-w-0 text-left flex items-center gap-2 cursor-pointer"
+                          >
+                            <Check
+                              className={`w-4 h-4 shrink-0 ${
+                                isCurrent ? 'text-blue-600' : 'text-transparent'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-slate-900 truncate">
+                                {acc.email}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {acc.label}
+                              </p>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDisconnectAccount(acc.id);
+                              if (accounts.length <= 1) setAccountMenuOpen(false);
+                            }}
+                            aria-label={`Desconectar ${acc.email}`}
+                            className="p-1.5 text-slate-400 hover:text-red-700 rounded-md cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="border-t border-slate-200 mt-1 pt-1.5 px-2 space-y-1">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isLoggingIn}
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onAddGoogleAccount();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
+                      <span>Agregar otra cuenta Google</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onOpenImapModal();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+                    >
+                      <MailPlus className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
+                      <span>Conectar otro correo (IMAP)</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onDisconnectAccount(activeAccount.id);
+                        setAccountMenuOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-red-700 hover:bg-red-50 rounded-lg cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Desconectar cuenta actual</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
-            <GoogleSignInButton
-              onClick={onSignIn}
-              disabled={isLoggingIn}
-              label={isLoggingIn ? 'Conectando...' : 'Conectar con Google'}
-            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onOpenImapModal}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <MailPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Otro correo</span>
+              </button>
+              <GoogleSignInButton
+                onClick={onAddGoogleAccount}
+                disabled={isLoggingIn}
+                label={isLoggingIn ? 'Conectando...' : 'Conectar con Google'}
+              />
+            </div>
           )}
         </div>
       </div>
@@ -147,6 +290,18 @@ export const TopBar: React.FC<TopBarProps> = ({
               </button>
             );
           })}
+          {!activeAccount && (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onOpenImapModal();
+              }}
+              className="text-left px-3 py-2.5 rounded-lg text-sm font-medium text-blue-700 hover:bg-blue-50"
+            >
+              Conectar otro correo (IMAP)
+            </button>
+          )}
         </nav>
       )}
     </header>

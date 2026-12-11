@@ -5,16 +5,26 @@ import {
   estaEnListaBlanca,
   estaEnListaNegra,
   extractEmailAddress,
+  formatMexicanDateTime,
   formatSummaryMarkdown,
+  getActionFilterBucket,
+  getThreadFilterBucket,
   hasTargetLabel,
   LABEL_NAME,
   registerPhishingBlacklistEntries,
   selectEligibleThreads,
+  shouldAutoUncheckPhishing,
+  sortByReceivedDate,
   summarizeUnreadBacklog,
   truncatePlainBody,
   validateWhitelistPattern,
 } from './triageEngine';
-import type { BlacklistEntry, EmailThread, WhitelistEntry } from '../types/mail';
+import type {
+  BlacklistEntry,
+  EmailThread,
+  ProposedTriageAction,
+  WhitelistEntry,
+} from '../types/mail';
 
 const sampleWhitelist: WhitelistEntry[] = [
   { id: 'w1', pattern: 'facturacion@stripe.com', note: 'Facturas', addedAt: '2026-12-10' },
@@ -49,7 +59,8 @@ function makeThread(overrides: Partial<EmailThread> = {}): EmailThread {
     subject: 'Propuesta Q1',
     snippet: 'Adjunto propuesta...',
     plainBody: 'Hola equipo, les comparto la propuesta revisada para el Q1.',
-    receivedAt: '09:15',
+    receivedAt: '10 dic 2026, 09:15',
+    receivedTimestamp: 1765358100000,
     isUnread: true,
     labels: ['INBOX', 'UNREAD'],
     permalink: 'https://mail.google.com/mail/u/0/#inbox/t1',
@@ -113,6 +124,88 @@ test('truncatePlainBody truncates body to 3000 characters', () => {
   assert.equal(truncatePlainBody(longText).length, 3000);
 });
 
+test('formatMexicanDateTime includes full date and time and sortByReceivedDate orders newest/oldest', () => {
+  const dt = new Date(2026, 11, 10, 14, 5, 0);
+  assert.equal(formatMexicanDateTime(dt), '10 dic 2026, 14:05');
+
+  const older = makeThread({ threadId: 'old', receivedTimestamp: 1000 });
+  const newer = makeThread({ threadId: 'new', receivedTimestamp: 5000 });
+  assert.deepEqual(
+    sortByReceivedDate([older, newer], 'newest').map((t) => t.threadId),
+    ['new', 'old']
+  );
+  assert.deepEqual(
+    sortByReceivedDate([newer, older], 'oldest').map((t) => t.threadId),
+    ['old', 'new']
+  );
+});
+
+test('getThreadFilterBucket and getActionFilterBucket separate phishing, spam, relevante, and pendiente', () => {
+  assert.equal(getThreadFilterBucket(makeThread({ triageCategory: 'PHISHING' })), 'phishing');
+  assert.equal(getThreadFilterBucket(makeThread({ status: 'trashed' })), 'phishing');
+  assert.equal(getThreadFilterBucket(makeThread({ triageCategory: 'PROMOCION' })), 'spam');
+  assert.equal(getThreadFilterBucket(makeThread({ status: 'spam' })), 'spam');
+  assert.equal(getThreadFilterBucket(makeThread({ triageCategory: 'IMPORTANTE' })), 'relevante');
+  assert.equal(getThreadFilterBucket(makeThread({ triageCategory: 'INFORMATIVO' })), 'relevante');
+  assert.equal(getThreadFilterBucket(makeThread({ status: 'pending' })), 'pendiente');
+
+  const action = buildProposedAction(
+    makeThread(),
+    { categoria: 'PROMOCION', resumen: 'Promo', nivelRiesgo: 'bajo', razon: 'Marketing' },
+    false
+  );
+  assert.equal(getActionFilterBucket(action), 'spam');
+});
+
+test('shouldAutoUncheckPhishing flags non-blacklisted TRASH actions whose verified links match sender domain', () => {
+  const baseAction: ProposedTriageAction = {
+    threadId: 't-fp',
+    from: 'Notificaciones <avisos@bbva.mx>',
+    subject: 'Alerta de movimiento',
+    permalink: 'https://mail.google.com',
+    action: 'TRASH',
+    logTag: 'ELIMINADO - PHISHING',
+    categoria: 'PHISHING',
+    nivelRiesgo: 'alto',
+    razon: 'Menciona alerta urgente bancaria',
+    resumen: 'Movimiento en cuenta.',
+    isWhitelisted: false,
+    isBlacklisted: false,
+    selected: true,
+    linkInspections: [
+      {
+        originalUrl: 'https://click.bbva.mx/alerta',
+        originalHost: 'click.bbva.mx',
+        finalUrl: 'https://www.bbva.mx/seguridad',
+        finalHost: 'www.bbva.mx',
+        redirectCount: 1,
+        redirectHosts: ['www.bbva.mx'],
+        statusCode: 200,
+        pageTitle: 'BBVA México',
+        matchesSenderDomain: true,
+        verdict: 'coincide_remitente',
+        note: 'Redirige al dominio oficial.',
+      },
+    ],
+  };
+
+  assert.equal(shouldAutoUncheckPhishing(baseAction), true);
+  assert.equal(shouldAutoUncheckPhishing({ ...baseAction, isBlacklisted: true }), false);
+  assert.equal(
+    shouldAutoUncheckPhishing({
+      ...baseAction,
+      linkInspections: [
+        {
+          ...baseAction.linkInspections![0],
+          matchesSenderDomain: false,
+          verdict: 'sospechoso',
+        },
+      ],
+    }),
+    false
+  );
+});
+
 test('buildProposedAction maps skipped, blacklist, whitelist, phishing, promotion, and summary branches', () => {
   const labeledThread = makeThread({ labels: ['INBOX', LABEL_NAME] });
   assert.equal(buildProposedAction(labeledThread, null, false).action, 'SKIP');
@@ -155,14 +248,16 @@ test('buildProposedAction maps skipped, blacklist, whitelist, phishing, promotio
   assert.equal(summaryAction.logTag, 'GUARDADO PARA RESUMEN');
 });
 
-test('registerPhishingBlacklistEntries adds new phishing senders and increments existing hits', () => {
+test('registerPhishingBlacklistEntries adds new phishing senders, increments hits, and ignores whitelisted senders', () => {
   const updated = registerPhishingBlacklistEntries(
     sampleBlacklist,
     [
       { from: 'Seguridad <alerta@banca-falsa.xyz>', razon: 'Segundo intento phishing' },
       { from: 'Nuevo Phish <robo@clave-segura.net>', razon: 'Enlace falso de verificación' },
+      { from: 'Stripe <facturacion@stripe.com>', razon: 'Falso positivo protegido' },
     ],
-    '2026-12-10'
+    '2026-12-10',
+    sampleWhitelist
   );
 
   assert.equal(updated.length, 3);
@@ -171,6 +266,10 @@ test('registerPhishingBlacklistEntries adds new phishing senders and increments 
   const added = updated.find((e) => e.pattern === 'robo@clave-segura.net');
   assert.equal(added?.source, 'auto');
   assert.equal(added?.hits, 1);
+  assert.equal(
+    updated.some((e) => e.pattern === 'facturacion@stripe.com'),
+    false
+  );
 });
 
 test('summarizeUnreadBacklog deduplicates threads and computes exact vs estimated remaining counts', () => {
@@ -213,7 +312,7 @@ test('formatSummaryMarkdown renders clean markdown digest', () => {
       asunto: 'Propuesta Q1',
       resumen: 'Solicita confirmación de fechas.',
       enlace: 'https://mail.google.com/mail/u/0/#inbox/t1',
-      fecha: '09:15',
+      fecha: '10 dic 2026, 09:15',
       dateKey: '2026-12-10',
       origen: 'gemini',
       categoria: 'IMPORTANTE',
@@ -222,5 +321,6 @@ test('formatSummaryMarkdown renders clean markdown digest', () => {
   assert.match(md, /# Resumen Diario de Correos/);
   assert.match(md, /Propuesta Q1/);
   assert.match(md, /IMPORTANTE/);
+  assert.match(md, /10 dic 2026, 09:15/);
   assert.match(md, /Solicita confirmación de fechas/);
 });

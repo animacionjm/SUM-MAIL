@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { User } from 'firebase/auth';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityLogEntry,
   BlacklistEntry,
+  ConnectedAccount,
+  DailyDigestReport,
   DailySummaryItem,
   EmailThread,
+  MailProviderType,
   ProposedTriageAction,
   WhitelistEntry,
 } from './types/mail';
@@ -14,21 +16,24 @@ import {
   estaEnListaNegra,
   extractDomain,
   extractEmailAddress,
+  formatMexicanDateTime,
   formatMexicanTime,
   hasTargetLabel,
   LABEL_NAME,
   registerPhishingBlacklistEntries,
   selectEligibleThreads,
+  shouldAutoUncheckPhishing,
   truncatePlainBody,
 } from './utils/triageEngine';
 import { extractInspectableUrls } from './utils/linkSecurity';
 import { pause } from './utils/gmailRateLimit';
 import {
-  clearAccessToken,
   getAccessToken,
   googleSignIn,
   initAuth,
   logout,
+  removeGoogleAccountToken,
+  setActiveGoogleEmail,
 } from './services/firebaseAuth';
 import {
   analyzeEmailBatchWithGemini,
@@ -37,8 +42,15 @@ import {
   executeGmailActions,
   fetchGmailThreadsByRefs,
   fetchGmailUnreadThreads,
+  generateDailyDigestReport,
   inspectEmailLinks,
 } from './services/gmailClient';
+import {
+  connectImapAccount,
+  disconnectImapAccount,
+  executeImapActions,
+  fetchImapUnreadThreads,
+} from './services/imapClient';
 import { NavSection, TopBar } from './components/TopBar';
 import { InboxTriageView } from './components/InboxTriageView';
 import { DailySummaryView } from './components/DailySummaryView';
@@ -46,13 +58,21 @@ import { WhitelistView } from './components/WhitelistView';
 import { BlacklistView } from './components/BlacklistView';
 import { ActivityLogView } from './components/ActivityLogView';
 import { ConfirmationModal } from './components/ConfirmationModal';
+import { ConnectMailModal } from './components/ConnectMailModal';
 
-const STORAGE_KEYS = {
+const LEGACY_STORAGE_KEYS = {
   whitelist: 'sum_mail_whitelist_v1',
   blacklist: 'sum_mail_blacklist_v1',
   summaries: 'sum_mail_summaries_v1',
   logs: 'sum_mail_logs_v1',
 };
+
+const STORAGE_PREFIX = 'sum_mail_v2';
+
+function scopePrefix(scopeId: string | null): string {
+  const safe = (scopeId || 'default').replace(/[^a-zA-Z0-9._:@-]/g, '_');
+  return `${STORAGE_PREFIX}:${safe}`;
+}
 
 function loadStored<T>(key: string, fallback: T): T {
   try {
@@ -64,30 +84,71 @@ function loadStored<T>(key: string, fallback: T): T {
   }
 }
 
+function loadAccountData(scopeId: string | null): {
+  whitelist: WhitelistEntry[];
+  blacklist: BlacklistEntry[];
+  summaries: DailySummaryItem[];
+  logs: ActivityLogEntry[];
+  digest: DailyDigestReport | null;
+} {
+  const prefix = scopePrefix(scopeId);
+  const whitelist = loadStored<WhitelistEntry[]>(
+    `${prefix}:whitelist`,
+    loadStored<WhitelistEntry[]>(LEGACY_STORAGE_KEYS.whitelist, [])
+  );
+  const blacklist = loadStored<BlacklistEntry[]>(
+    `${prefix}:blacklist`,
+    loadStored<BlacklistEntry[]>(LEGACY_STORAGE_KEYS.blacklist, [])
+  );
+  const summaries = loadStored<DailySummaryItem[]>(
+    `${prefix}:summaries`,
+    loadStored<DailySummaryItem[]>(LEGACY_STORAGE_KEYS.summaries, [])
+  );
+  const logs = loadStored<ActivityLogEntry[]>(
+    `${prefix}:logs`,
+    loadStored<ActivityLogEntry[]>(LEGACY_STORAGE_KEYS.logs, [])
+  );
+  const digest = loadStored<DailyDigestReport | null>(`${prefix}:digest`, null);
+
+  return { whitelist, blacklist, summaries, logs, digest };
+}
+
+interface AccountInboxSnapshot {
+  threads: EmailThread[];
+  pendingRefs: Array<{ id: string; threadId: string }>;
+  totalRemaining: number | null;
+  isEstimate: boolean;
+}
+
 export default function App() {
   const [activeSection, setActiveSection] = useState<NavSection>('inbox');
 
-  // Auth state
-  const [user, setUser] = useState<User | null>(null);
-  const [hasGmailToken, setHasGmailToken] = useState(false);
+  // Connected accounts state (Gmail + IMAP)
+  const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
+  const [activeAccountId, setActiveAccountId] = useState<string | null>(null);
+  const activeAccount = useMemo(
+    () => accounts.find((a) => a.id === activeAccountId) || null,
+    [accounts, activeAccountId]
+  );
+
+  // Per-account inbox snapshot cache for instant 1-click switching
+  const inboxCacheRef = useRef<Map<string, AccountInboxSnapshot>>(new Map());
+
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [isImapModalOpen, setIsImapModalOpen] = useState(false);
+  const [isConnectingImap, setIsConnectingImap] = useState(false);
+  const [imapError, setImapError] = useState<string | null>(null);
 
-  // Domain state
-  const [whitelist, setWhitelist] = useState<WhitelistEntry[]>(() =>
-    loadStored(STORAGE_KEYS.whitelist, [])
-  );
-  const [blacklist, setBlacklist] = useState<BlacklistEntry[]>(() =>
-    loadStored(STORAGE_KEYS.blacklist, [])
-  );
-  const [summaries, setSummaries] = useState<DailySummaryItem[]>(() =>
-    loadStored(STORAGE_KEYS.summaries, [])
-  );
-  const [logs, setLogs] = useState<ActivityLogEntry[]>(() =>
-    loadStored(STORAGE_KEYS.logs, [])
-  );
+  // Per-account scoped domain state
+  const initialData = useMemo(() => loadAccountData(null), []);
+  const [whitelist, setWhitelist] = useState<WhitelistEntry[]>(initialData.whitelist);
+  const [blacklist, setBlacklist] = useState<BlacklistEntry[]>(initialData.blacklist);
+  const [summaries, setSummaries] = useState<DailySummaryItem[]>(initialData.summaries);
+  const [logs, setLogs] = useState<ActivityLogEntry[]>(initialData.logs);
+  const [digest, setDigest] = useState<DailyDigestReport | null>(initialData.digest);
 
-  // Live Gmail threads state
-  const [gmailThreads, setGmailThreads] = useState<EmailThread[]>([]);
+  // Live inbox state for currently active account
+  const [threads, setThreads] = useState<EmailThread[]>([]);
   const [pendingUnreadRefs, setPendingUnreadRefs] = useState<
     Array<{ id: string; threadId: string }>
   >([]);
@@ -96,7 +157,7 @@ export default function App() {
   const [isLoadingThreads, setIsLoadingThreads] = useState(false);
   const [loadingProgress, setLoadingProgress] = useState<string | null>(null);
 
-  // Analysis & Confirmation state
+  // Analysis, Digest & Delete states
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -104,41 +165,43 @@ export default function App() {
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
   const [executionProgress, setExecutionProgress] = useState<string | null>(null);
+  const [isGeneratingDigest, setIsGeneratingDigest] = useState(false);
+  const [digestError, setDigestError] = useState<string | null>(null);
+  const [isDeletingFromMailbox, setIsDeletingFromMailbox] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  // Persist domain state
+  // Persist scoped domain data whenever active account or domain arrays change
+  const storageScopeId = activeAccount ? activeAccount.id : null;
+
   useEffect(() => {
+    const prefix = scopePrefix(storageScopeId);
     try {
-      localStorage.setItem(STORAGE_KEYS.whitelist, JSON.stringify(whitelist));
+      localStorage.setItem(`${prefix}:whitelist`, JSON.stringify(whitelist));
+      localStorage.setItem(`${prefix}:blacklist`, JSON.stringify(blacklist));
+      localStorage.setItem(`${prefix}:summaries`, JSON.stringify(summaries));
+      localStorage.setItem(`${prefix}:logs`, JSON.stringify(logs));
+      if (digest) {
+        localStorage.setItem(`${prefix}:digest`, JSON.stringify(digest));
+      } else {
+        localStorage.removeItem(`${prefix}:digest`);
+      }
     } catch {
       // Ignore storage quota errors
     }
-  }, [whitelist]);
+  }, [storageScopeId, whitelist, blacklist, summaries, logs, digest]);
 
+  // Keep current account's inbox snapshot synced in memory
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.blacklist, JSON.stringify(blacklist));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [blacklist]);
+    if (!activeAccountId) return;
+    inboxCacheRef.current.set(activeAccountId, {
+      threads,
+      pendingRefs: pendingUnreadRefs,
+      totalRemaining: totalUnreadRemaining,
+      isEstimate: isRemainingEstimate,
+    });
+  }, [activeAccountId, threads, pendingUnreadRefs, totalUnreadRemaining, isRemainingEstimate]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.summaries, JSON.stringify(summaries));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [summaries]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.logs, JSON.stringify(logs));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [logs]);
-
-  const loadLiveGmailThreads = useCallback(async (token: string) => {
+  const loadLiveGmailThreads = useCallback(async (token: string, accountId?: string) => {
     setIsLoadingThreads(true);
     setLoadingProgress('Conectando con Gmail...');
     setErrorMessage(null);
@@ -154,10 +217,18 @@ export default function App() {
           setLoadingProgress(statusMsg);
         }
       );
-      setGmailThreads(data.threads);
+      setThreads(data.threads);
       setPendingUnreadRefs(data.pendingRefs);
       setTotalUnreadRemaining(data.totalRemainingCount);
       setIsRemainingEstimate(data.isRemainingEstimate);
+      if (accountId) {
+        inboxCacheRef.current.set(accountId, {
+          threads: data.threads,
+          pendingRefs: data.pendingRefs,
+          totalRemaining: data.totalRemainingCount,
+          isEstimate: data.isRemainingEstimate,
+        });
+      }
       if (data.warningMessage) {
         setErrorMessage(data.warningMessage);
       }
@@ -170,11 +241,83 @@ export default function App() {
     }
   }, []);
 
+  const loadLiveImapThreads = useCallback(async (sessionId: string, accountId?: string) => {
+    setIsLoadingThreads(true);
+    setLoadingProgress('Conectando por IMAP...');
+    setErrorMessage(null);
+    try {
+      const data = await fetchImapUnreadThreads(sessionId, 150);
+      setThreads(data.threads);
+      setPendingUnreadRefs([]);
+      setTotalUnreadRemaining(data.totalRemainingCount);
+      setIsRemainingEstimate(false);
+      if (accountId) {
+        inboxCacheRef.current.set(accountId, {
+          threads: data.threads,
+          pendingRefs: [],
+          totalRemaining: data.totalRemainingCount,
+          isEstimate: false,
+        });
+      }
+    } catch (err: unknown) {
+      const e = err as Error;
+      setErrorMessage(e.message || 'No se pudieron cargar los correos IMAP.');
+    } finally {
+      setIsLoadingThreads(false);
+      setLoadingProgress(null);
+    }
+  }, []);
+
+  const activateAccountScope = useCallback((account: ConnectedAccount | null) => {
+    if (!account) {
+      setActiveAccountId(null);
+      setActiveGoogleEmail(null);
+      const fallback = loadAccountData(null);
+      setWhitelist(fallback.whitelist);
+      setBlacklist(fallback.blacklist);
+      setSummaries(fallback.summaries);
+      setLogs(fallback.logs);
+      setDigest(fallback.digest);
+      setThreads([]);
+      setPendingUnreadRefs([]);
+      setTotalUnreadRemaining(null);
+      setIsRemainingEstimate(false);
+      return;
+    }
+
+    setActiveAccountId(account.id);
+    if (account.provider === 'gmail') {
+      setActiveGoogleEmail(account.email);
+    }
+
+    const loaded = loadAccountData(account.id);
+    setWhitelist(loaded.whitelist);
+    setBlacklist(loaded.blacklist);
+    setSummaries(loaded.summaries);
+    setLogs(loaded.logs);
+    setDigest(loaded.digest);
+    setDigestError(null);
+    setDeleteError(null);
+    setErrorMessage(null);
+
+    const snapshot = inboxCacheRef.current.get(account.id);
+    if (snapshot) {
+      setThreads(snapshot.threads);
+      setPendingUnreadRefs(snapshot.pendingRefs);
+      setTotalUnreadRemaining(snapshot.totalRemaining);
+      setIsRemainingEstimate(snapshot.isEstimate);
+    } else {
+      setThreads([]);
+      setPendingUnreadRefs([]);
+      setTotalUnreadRemaining(null);
+      setIsRemainingEstimate(false);
+    }
+  }, []);
+
   const handleLoadAllUnreadThreads = useCallback(async () => {
-    if (pendingUnreadRefs.length === 0) return;
-    const token = getAccessToken();
+    if (pendingUnreadRefs.length === 0 || activeAccount?.provider !== 'gmail') return;
+    const token = getAccessToken(activeAccount.email);
     if (!token) {
-      setHasGmailToken(false);
       setErrorMessage(
         'Tu sesión de Google expiró. Vuelve a conectar con Google para descargar todos los correos.'
       );
@@ -197,7 +340,7 @@ export default function App() {
       );
       setPendingUnreadRefs(extra.remainingUnfetchedRefs);
       if (extra.threads.length > 0) {
-        setGmailThreads((prev) => {
+        setThreads((prev) => {
           const existingIds = new Set(prev.map((t) => t.threadId));
           return [
             ...prev,
@@ -215,31 +358,57 @@ export default function App() {
       setIsLoadingThreads(false);
       setLoadingProgress(null);
     }
-  }, [pendingUnreadRefs]);
+  }, [pendingUnreadRefs, activeAccount]);
 
   useEffect(() => {
     const unsubscribe = initAuth(
       (authedUser, token) => {
-        setUser(authedUser);
-        setHasGmailToken(Boolean(token));
+        if (!authedUser.email || !token) return;
+        const emailLower = authedUser.email.toLowerCase();
+        const accountId = `gmail:${emailLower}`;
+        setAccounts((prev) => {
+          if (prev.some((a) => a.id === accountId)) return prev;
+          return [
+            ...prev,
+            {
+              id: accountId,
+              provider: 'gmail',
+              email: emailLower,
+              label: 'Google / Gmail',
+              connectedAt: new Date().toISOString(),
+            },
+          ];
+        });
       },
-      (authedUser) => {
-        setUser(authedUser);
-        setHasGmailToken(false);
+      () => {
+        // Keep other connected IMAP or cached Google accounts intact
       }
     );
     return () => unsubscribe();
   }, []);
 
-  const handleGoogleSignIn = async () => {
+  const handleAddGoogleAccount = async () => {
     setIsLoggingIn(true);
     setErrorMessage(null);
     try {
       const result = await googleSignIn();
-      if (result) {
-        setUser(result.user);
-        setHasGmailToken(true);
-        await loadLiveGmailThreads(result.accessToken);
+      if (result && result.user.email) {
+        const emailLower = result.user.email.toLowerCase();
+        const accountId = `gmail:${emailLower}`;
+        const newAccount: ConnectedAccount = {
+          id: accountId,
+          provider: 'gmail',
+          email: emailLower,
+          label: 'Google / Gmail',
+          connectedAt: new Date().toISOString(),
+        };
+
+        setAccounts((prev) => {
+          const exists = prev.some((a) => a.id === accountId);
+          return exists ? prev : [...prev, newAccount];
+        });
+        activateAccountScope(newAccount);
+        await loadLiveGmailThreads(result.accessToken, accountId);
       }
     } catch (err: unknown) {
       const e = err as Error;
@@ -249,16 +418,92 @@ export default function App() {
     }
   };
 
-  const handleSignOut = async () => {
-    await logout();
-    clearAccessToken();
-    clearGmailCache();
-    setUser(null);
-    setHasGmailToken(false);
-    setGmailThreads([]);
-    setPendingUnreadRefs([]);
-    setTotalUnreadRemaining(null);
-    setIsRemainingEstimate(false);
+  const handleConnectImap = async (params: {
+    email: string;
+    password: string;
+    host: string;
+    port: number;
+    secure: boolean;
+    label: string;
+  }) => {
+    setIsConnectingImap(true);
+    setImapError(null);
+    try {
+      const connected = await connectImapAccount(params);
+      const emailLower = connected.email.toLowerCase();
+      const accountId = `imap:${emailLower}`;
+      const newAccount: ConnectedAccount = {
+        id: accountId,
+        provider: 'imap',
+        email: emailLower,
+        label: `${params.label} (IMAP)`,
+        imapSessionId: connected.sessionId,
+        imapHost: connected.host,
+        imapPort: connected.port,
+        imapSecure: connected.secure,
+        connectedAt: new Date().toISOString(),
+      };
+
+      setAccounts((prev) => [
+        ...prev.filter((a) => a.id !== accountId),
+        newAccount,
+      ]);
+      setIsImapModalOpen(false);
+      activateAccountScope(newAccount);
+      await loadLiveImapThreads(connected.sessionId, accountId);
+    } catch (err: unknown) {
+      const e = err as Error;
+      setImapError(e.message || 'No se pudo conectar la cuenta IMAP.');
+    } finally {
+      setIsConnectingImap(false);
+    }
+  };
+
+  const handleSwitchAccount = (accountId: string) => {
+    const target = accounts.find((a) => a.id === accountId);
+    if (!target || target.id === activeAccountId) return;
+
+    activateAccountScope(target);
+
+    const cached = inboxCacheRef.current.get(target.id);
+    if (!cached || cached.threads.length === 0) {
+      if (target.provider === 'gmail') {
+        const token = getAccessToken(target.email);
+        if (token) {
+          void loadLiveGmailThreads(token, target.id);
+        } else {
+          setErrorMessage(
+            `La sesión temporal de ${target.email} venció. Haz clic en "Agregar otra cuenta Google" para renovarla.`
+          );
+        }
+      } else if (target.provider === 'imap' && target.imapSessionId) {
+        void loadLiveImapThreads(target.imapSessionId, target.id);
+      }
+    }
+  };
+
+  const handleDisconnectAccount = async (accountId: string) => {
+    const target = accounts.find((a) => a.id === accountId);
+    if (!target) return;
+
+    if (target.provider === 'imap' && target.imapSessionId) {
+      await disconnectImapAccount(target.imapSessionId);
+    } else if (target.provider === 'gmail') {
+      removeGoogleAccountToken(target.email);
+    }
+
+    inboxCacheRef.current.delete(accountId);
+    const remaining = accounts.filter((a) => a.id !== accountId);
+    setAccounts(remaining);
+
+    if (remaining.length === 0) {
+      await logout().catch(() => {});
+      clearGmailCache();
+      activateAccountScope(null);
+    } else if (activeAccountId === accountId) {
+      const next = remaining[0];
+      activateAccountScope(next);
+    }
   };
 
   const appendLogs = useCallback((entries: Omit<ActivityLogEntry, 'id'>[]) => {
@@ -305,15 +550,12 @@ export default function App() {
 
       const eligible = selectEligibleThreads(targetThreads, LABEL_NAME, Infinity);
 
-      // 1. Check Blacklist first (instant TRASH without Gemini)
       const blacklistedThreads = eligible.filter((t) =>
         estaEnListaNegra(t.from, blacklist)
       );
-      // 2. Check Whitelist (instant LABEL_AND_SUMMARIZE without Gemini)
       const whitelistedThreads = eligible.filter(
         (t) => !estaEnListaNegra(t.from, blacklist) && estaEnListaBlanca(t.from, whitelist)
       );
-      // 3. Remaining threads require Gemini classification
       const externalThreads = eligible.filter(
         (t) => !estaEnListaNegra(t.from, blacklist) && !estaEnListaBlanca(t.from, whitelist)
       );
@@ -407,7 +649,7 @@ export default function App() {
         }
       }
 
-      // Automatically inspect links on suspicious or phishing items (bounded for large batches)
+      // Inspect links on phishing & medium/high-risk items and flag likely false positives
       const threadById = new Map(targetThreads.map((t) => [t.threadId, t]));
       const suspiciousIndices = actions
         .map((a, idx) => ({ a, idx }))
@@ -459,10 +701,15 @@ export default function App() {
                   task.senderDomain
                 );
                 if (linkInspections.length > 0) {
-                  actions[task.idx] = {
+                  const updatedAction: ProposedTriageAction = {
                     ...actions[task.idx],
                     linkInspections,
                   };
+                  if (shouldAutoUncheckPhishing(updatedAction)) {
+                    updatedAction.possibleFalsePositive = true;
+                    updatedAction.selected = false;
+                  }
+                  actions[task.idx] = updatedAction;
                 }
               } catch {
                 // Link inspection failures should never block email triage
@@ -471,6 +718,21 @@ export default function App() {
           );
         }
       }
+
+      // Persist analyzed categories onto inbox threads so Phishing / Spam / Relevantes filters work immediately
+      const analyzedByThreadId = new Map(actions.map((a) => [a.threadId, a]));
+      setThreads((prev) =>
+        prev.map((t) => {
+          const act = analyzedByThreadId.get(t.threadId);
+          if (!act || !act.categoria) return t;
+          return {
+            ...t,
+            triageCategory: act.categoria,
+            triageReason: act.razon,
+            triageSummary: act.resumen,
+          };
+        })
+      );
 
       if (pendingLogs.length > 0) {
         appendLogs(pendingLogs);
@@ -501,13 +763,12 @@ export default function App() {
 
   const handleRunBatchTriage = async () => {
     setErrorMessage(null);
-    let combinedThreads = gmailThreads;
+    let combinedThreads = threads;
     let downloadWarning: string | undefined;
 
-    if (pendingUnreadRefs.length > 0) {
-      const token = getAccessToken();
+    if (pendingUnreadRefs.length > 0 && activeAccount?.provider === 'gmail') {
+      const token = getAccessToken(activeAccount.email);
       if (!token) {
-        setHasGmailToken(false);
         setErrorMessage(
           'Tu sesión de Google expiró. Vuelve a conectar con Google para descargar los correos pendientes.'
         );
@@ -533,13 +794,13 @@ export default function App() {
         setPendingUnreadRefs(extra.remainingUnfetchedRefs);
 
         if (extra.threads.length > 0) {
-          const existingIds = new Set(gmailThreads.map((t) => t.threadId));
+          const existingIds = new Set(threads.map((t) => t.threadId));
           const merged = [
-            ...gmailThreads,
+            ...threads,
             ...extra.threads.filter((t) => !existingIds.has(t.threadId)),
           ];
           combinedThreads = merged;
-          setGmailThreads(merged);
+          setThreads(merged);
         }
       } catch (err: unknown) {
         const e = err as Error;
@@ -576,35 +837,60 @@ export default function App() {
     );
   };
 
-  const handleToggleAllConfirm = (selectAll: boolean) => {
+  const handleToggleAllConfirm = (selectAll: boolean, targetThreadIds?: string[]) => {
+    const allowedSet = targetThreadIds ? new Set(targetThreadIds) : null;
     setProposedActions((prev) =>
-      prev.map((item) =>
-        item.action === 'TRASH' || item.action === 'SPAM' || item.action === 'LABEL_AND_SUMMARIZE'
+      prev.map((item) => {
+        if (allowedSet && !allowedSet.has(item.threadId)) return item;
+        return item.action === 'TRASH' ||
+          item.action === 'SPAM' ||
+          item.action === 'LABEL_AND_SUMMARIZE'
           ? { ...item, selected: selectAll }
-          : item
-      )
+          : item;
+      })
     );
   };
 
-  const handleOverrideActionAsSafe = (threadId: string) => {
+  const handleOverrideActionAsSafe = (threadId: string, alsoTrustAlways: boolean = false) => {
+    const targetItem = proposedActions.find((p) => p.threadId === threadId);
+    if (alsoTrustAlways && targetItem) {
+      handleQuickAddWhitelist(targetItem.from);
+    }
+
     setProposedActions((prev) =>
       prev.map((item) => {
         if (item.threadId !== threadId) return item;
         return {
           ...item,
           action: 'LABEL_AND_SUMMARIZE',
-          logTag: 'GUARDADO PARA RESUMEN',
-          categoria: 'INFORMATIVO',
+          logTag: alsoTrustAlways ? 'LISTA BLANCA' : 'GUARDADO PARA RESUMEN',
+          categoria: alsoTrustAlways ? 'IMPORTANTE' : 'INFORMATIVO',
           nivelRiesgo: 'bajo',
+          isWhitelisted: alsoTrustAlways || item.isWhitelisted,
           isBlacklisted: false,
+          possibleFalsePositive: false,
           resumen:
             item.resumen && item.resumen.trim()
               ? item.resumen
               : `Correo revisado manualmente como seguro. Asunto: ${item.subject}.`,
-          razon: 'Marcado manualmente como legítimo tras revisar el destino de los enlaces.',
+          razon: alsoTrustAlways
+            ? 'Agregado a Lista Blanca y marcado como remitente legítimo.'
+            : 'Marcado manualmente como legítimo tras revisar el destino de los enlaces.',
           selected: true,
         };
       })
+    );
+
+    setThreads((prev) =>
+      prev.map((t) =>
+        t.threadId === threadId
+          ? {
+              ...t,
+              triageCategory: alsoTrustAlways ? 'IMPORTANTE' : 'INFORMATIVO',
+              triageReason: 'Marcado manualmente como legítimo.',
+            }
+          : t
+      )
     );
   };
 
@@ -619,6 +905,11 @@ export default function App() {
       return;
     }
 
+    if (!activeAccount) {
+      setErrorMessage('No hay una cuenta de correo activa conectada.');
+      return;
+    }
+
     setIsExecuting(true);
     setErrorMessage(null);
 
@@ -629,25 +920,34 @@ export default function App() {
       const nowTime = formatMexicanTime();
       const todayKey = new Date().toISOString().slice(0, 10);
 
-      const token = getAccessToken();
-      if (!token) {
-        setHasGmailToken(false);
-        throw new Error(
-          'Tu sesión de Google expiró. Vuelve a conectar con Google para aplicar los cambios.'
-        );
-      }
+      let apiRes: {
+        labelCreated?: boolean;
+        results: Array<{ threadId: string; action: string; ok: boolean; error?: string }>;
+      };
+
+      const actionPayload = confirmed.map((c) => ({
+        threadId: c.threadId,
+        action: c.action as 'LABEL_AND_SUMMARIZE' | 'TRASH' | 'SPAM',
+      }));
 
       setExecutionProgress(`Aplicando 0/${confirmed.length}...`);
-      const apiRes = await executeGmailActions(
-        token,
-        confirmed.map((c) => ({
-          threadId: c.threadId,
-          action: c.action as 'LABEL_AND_SUMMARIZE' | 'TRASH' | 'SPAM',
-        })),
-        (done, total) => {
-          setExecutionProgress(`Aplicando ${done}/${total}...`);
+
+      if (activeAccount.provider === 'gmail') {
+        const token = getAccessToken(activeAccount.email);
+        if (!token) {
+          throw new Error(
+            'Tu sesión de Google expiró. Vuelve a conectar con Google para aplicar los cambios.'
+          );
         }
-      );
+        apiRes = await executeGmailActions(token, actionPayload, (done, total) => {
+          setExecutionProgress(`Aplicando ${done}/${total}...`);
+        });
+      } else {
+        if (!activeAccount.imapSessionId) {
+          throw new Error('La sesión IMAP expiró. Vuelve a conectar la cuenta.');
+        }
+        apiRes = await executeImapActions(activeAccount.imapSessionId, actionPayload);
+      }
 
       if (apiRes.labelCreated) {
         newLogs.push({
@@ -666,7 +966,7 @@ export default function App() {
       if (failedResults.length > 0) {
         setErrorMessage(
           failedResults[0].error ||
-            `No se pudieron actualizar ${failedResults.length} hilo(s) en Gmail.`
+            `No se pudieron actualizar ${failedResults.length} hilo(s) en la bandeja.`
         );
       }
 
@@ -708,7 +1008,9 @@ export default function App() {
             asunto: item.subject,
             resumen: item.resumen,
             enlace: item.permalink,
-            fecha: nowTime,
+            fecha: item.receivedAt || formatMexicanDateTime(),
+            receivedTimestamp: item.receivedTimestamp ?? Date.now(),
+            provider: activeAccount.provider,
             dateKey: todayKey,
             origen: item.isWhitelisted ? 'lista_blanca' : 'gemini',
             categoria: item.categoria,
@@ -718,7 +1020,7 @@ export default function App() {
 
       if (phishingToBlacklist.length > 0) {
         setBlacklist((prev) =>
-          registerPhishingBlacklistEntries(prev, phishingToBlacklist, todayKey)
+          registerPhishingBlacklistEntries(prev, phishingToBlacklist, todayKey, whitelist)
         );
       }
 
@@ -734,18 +1036,19 @@ export default function App() {
 
       appendLogs(newLogs);
 
-      const actionMap = new Map(confirmed.map((c) => [c.threadId, c.action]));
-      setGmailThreads((list) =>
+      const confirmedByThread = new Map(confirmed.map((c) => [c.threadId, c]));
+      setThreads((list) =>
         list.map((t) => {
           if (!successfulIds.has(t.threadId)) return t;
-          const act = actionMap.get(t.threadId);
-          if (act === 'TRASH') {
-            return { ...t, status: 'trashed' as const };
+          const actItem = confirmedByThread.get(t.threadId);
+          if (!actItem) return t;
+          if (actItem.action === 'TRASH') {
+            return { ...t, status: 'trashed' as const, triageCategory: 'PHISHING' };
           }
-          if (act === 'SPAM') {
-            return { ...t, status: 'spam' as const };
+          if (actItem.action === 'SPAM') {
+            return { ...t, status: 'spam' as const, triageCategory: 'PROMOCION' };
           }
-          if (act === 'LABEL_AND_SUMMARIZE') {
+          if (actItem.action === 'LABEL_AND_SUMMARIZE') {
             const withoutUnread = t.labels.filter(
               (lbl) => lbl.trim().toUpperCase() !== 'UNREAD'
             );
@@ -757,6 +1060,9 @@ export default function App() {
               isUnread: false,
               status: 'labeled' as const,
               labels: updatedLabels,
+              triageCategory: actItem.categoria || t.triageCategory,
+              triageSummary: actItem.resumen,
+              triageReason: actItem.razon,
             };
           }
           return t;
@@ -778,6 +1084,116 @@ export default function App() {
     } finally {
       setIsExecuting(false);
       setExecutionProgress(null);
+    }
+  };
+
+  const handleGenerateDigest = async () => {
+    if (summaries.length === 0) return;
+    setIsGeneratingDigest(true);
+    setDigestError(null);
+    try {
+      const lines = await generateDailyDigestReport(summaries);
+      setDigest({
+        lines,
+        generatedAt: formatMexicanDateTime(),
+        itemCount: summaries.length,
+      });
+    } catch (err: unknown) {
+      const e = err as Error;
+      setDigestError(e.message || 'No se pudo generar el resumen de 6 líneas.');
+    } finally {
+      setIsGeneratingDigest(false);
+    }
+  };
+
+  const handleDeleteSummaryItems = async (
+    itemsToDelete: DailySummaryItem[],
+    _label: string
+  ) => {
+    if (itemsToDelete.length === 0) return;
+    setIsDeletingFromMailbox(true);
+    setDeleteError(null);
+
+    try {
+      const deletedThreadIds = new Set<string>();
+
+      if (activeAccount) {
+        const mailboxActions = itemsToDelete.map((item) => ({
+          threadId: item.threadId,
+          action: 'TRASH' as const,
+        }));
+
+        if (activeAccount.provider === 'gmail') {
+          const token = getAccessToken(activeAccount.email);
+          if (!token) {
+            throw new Error(
+              'Tu sesión de Google expiró. Vuelve a conectar con Google para mover los correos a la Papelera de Gmail.'
+            );
+          }
+          const res = await executeGmailActions(token, mailboxActions);
+          for (const r of res.results) {
+            if (r.ok) deletedThreadIds.add(r.threadId);
+          }
+          const firstFail = res.results.find((r) => !r.ok);
+          if (firstFail && deletedThreadIds.size === 0) {
+            throw new Error(
+              firstFail.error || 'No se pudieron mover los correos a la Papelera de Gmail.'
+            );
+          }
+          if (firstFail) {
+            setDeleteError(
+              `Se movieron ${deletedThreadIds.size} correo(s) a Papelera, pero ${
+                itemsToDelete.length - deletedThreadIds.size
+              } fallaron: ${firstFail.error || 'Error de Gmail'}.`
+            );
+          }
+        } else if (activeAccount.provider === 'imap' && activeAccount.imapSessionId) {
+          const res = await executeImapActions(activeAccount.imapSessionId, mailboxActions);
+          for (const r of res.results) {
+            if (r.ok) deletedThreadIds.add(r.threadId);
+          }
+          const firstFail = res.results.find((r) => !r.ok);
+          if (firstFail && deletedThreadIds.size === 0) {
+            throw new Error(
+              firstFail.error || 'No se pudieron mover los correos a la Papelera IMAP.'
+            );
+          }
+        }
+      } else {
+        for (const item of itemsToDelete) {
+          deletedThreadIds.add(item.threadId);
+        }
+      }
+
+      if (deletedThreadIds.size > 0) {
+        setSummaries((prev) =>
+          prev.filter((s) => !deletedThreadIds.has(s.threadId))
+        );
+        setThreads((prev) =>
+          prev.map((t) =>
+            deletedThreadIds.has(t.threadId) ? { ...t, status: 'trashed' as const } : t
+          )
+        );
+        const nowTime = formatMexicanTime();
+        appendLogs(
+          itemsToDelete
+            .filter((item) => deletedThreadIds.has(item.threadId))
+            .map((item) => ({
+              timestamp: nowTime,
+              tag: 'ELIMINADO DE BANDEJA',
+              from: item.remitente,
+              subject: item.asunto,
+              detail: activeAccount
+                ? `Movido a Papelera en ${activeAccount.provider === 'gmail' ? 'Gmail' : 'IMAP'} desde Resumen Diario.`
+                : 'Eliminado del Resumen Diario local.',
+            }))
+        );
+      }
+    } catch (err: unknown) {
+      const e = err as Error;
+      setDeleteError(e.message || 'No se pudieron eliminar los correos seleccionados.');
+    } finally {
+      setIsDeletingFromMailbox(false);
     }
   };
 
@@ -828,10 +1244,10 @@ export default function App() {
   // KPI metrics
   const kpiPending = useMemo(
     () =>
-      gmailThreads.filter(
+      threads.filter(
         (t) => t.status === 'pending' && t.isUnread && !hasTargetLabel(t.labels, LABEL_NAME)
       ).length,
-    [gmailThreads]
+    [threads]
   );
   const kpiThreatSpam = useMemo(
     () =>
@@ -852,16 +1268,23 @@ export default function App() {
     logs: 'Registro de Ejecución',
   };
 
+  const activeProvider: MailProviderType = activeAccount?.provider || 'gmail';
+
   return (
     <div id="top" className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       <TopBar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
-        user={user}
-        hasGmailToken={hasGmailToken}
+        accounts={accounts}
+        activeAccount={activeAccount}
         isLoggingIn={isLoggingIn}
-        onSignIn={handleGoogleSignIn}
-        onSignOut={handleSignOut}
+        onAddGoogleAccount={() => void handleAddGoogleAccount()}
+        onOpenImapModal={() => {
+          setImapError(null);
+          setIsImapModalOpen(true);
+        }}
+        onSwitchAccount={handleSwitchAccount}
+        onDisconnectAccount={(id) => void handleDisconnectAccount(id)}
       />
 
       <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-6 space-y-6">
@@ -876,7 +1299,10 @@ export default function App() {
             </h1>
           </div>
           <p className="text-xs text-slate-500 font-mono">
-            {user && hasGmailToken ? `Gmail: ${user.email}` : 'Gmail: Sin conectar'} · Etiqueta: {LABEL_NAME}
+            {activeAccount
+              ? `${activeAccount.provider === 'gmail' ? 'Gmail' : 'IMAP'}: ${activeAccount.email}`
+              : 'Cuenta: Sin conectar'}{' '}
+            · Etiqueta: {LABEL_NAME}
           </p>
         </div>
 
@@ -913,10 +1339,15 @@ export default function App() {
         {/* Active View */}
         {activeSection === 'inbox' && (
           <InboxTriageView
-            hasGmailToken={hasGmailToken}
+            isConnected={Boolean(activeAccount)}
+            activeProvider={activeProvider}
             isLoggingIn={isLoggingIn}
-            onRequestGoogleSignIn={handleGoogleSignIn}
-            threads={gmailThreads}
+            onRequestGoogleSignIn={() => void handleAddGoogleAccount()}
+            onOpenImapModal={() => {
+              setImapError(null);
+              setIsImapModalOpen(true);
+            }}
+            threads={threads}
             pendingRefsCount={pendingUnreadRefs.length}
             totalUnreadRemaining={totalUnreadRemaining}
             isRemainingEstimate={isRemainingEstimate}
@@ -929,8 +1360,13 @@ export default function App() {
             errorMessage={errorMessage}
             onDismissError={() => setErrorMessage(null)}
             onRefreshThreads={() => {
-              const token = getAccessToken();
-              if (token) void loadLiveGmailThreads(token);
+              if (!activeAccount) return;
+              if (activeAccount.provider === 'gmail') {
+                const token = getAccessToken(activeAccount.email);
+                if (token) void loadLiveGmailThreads(token, activeAccount.id);
+              } else if (activeAccount.imapSessionId) {
+                void loadLiveImapThreads(activeAccount.imapSessionId, activeAccount.id);
+              }
             }}
             onLoadAllThreads={() => void handleLoadAllUnreadThreads()}
             onRunBatchTriage={() => void handleRunBatchTriage()}
@@ -943,7 +1379,15 @@ export default function App() {
         {activeSection === 'summary' && (
           <DailySummaryView
             summaries={summaries}
-            onClearSummaries={() => setSummaries([])}
+            digest={digest}
+            isGeneratingDigest={isGeneratingDigest}
+            digestError={digestError}
+            isDeletingFromMailbox={isDeletingFromMailbox}
+            deleteError={deleteError}
+            isConnected={Boolean(activeAccount)}
+            activeProvider={activeProvider}
+            onGenerateDigest={() => void handleGenerateDigest()}
+            onDeleteSummaryItems={handleDeleteSummaryItems}
             onGoToInbox={() => setActiveSection('inbox')}
           />
         )}
@@ -971,17 +1415,28 @@ export default function App() {
 
       <ConfirmationModal
         isOpen={isConfirmOpen}
+        provider={activeProvider}
         actions={proposedActions}
         isExecuting={isExecuting}
         executionProgress={executionProgress}
         onToggleSelect={handleToggleConfirmSelect}
         onToggleAll={handleToggleAllConfirm}
-        onMarkAsLegit={handleOverrideActionAsSafe}
+        onMarkAsLegit={(id) => handleOverrideActionAsSafe(id, false)}
+        onTrustAlways={(id) => handleOverrideActionAsSafe(id, true)}
         onCancel={() => {
           setIsConfirmOpen(false);
           setProposedActions([]);
         }}
-        onConfirm={handleConfirmExecute}
+        onConfirm={() => void handleConfirmExecute()}
+      />
+
+      <ConnectMailModal
+        isOpen={isImapModalOpen}
+        isConnecting={isConnectingImap}
+        errorMessage={imapError}
+        onConnectImap={handleConnectImap}
+        onConnectGoogleInstead={() => void handleAddGoogleAccount()}
+        onClose={() => setIsImapModalOpen(false)}
       />
     </div>
   );

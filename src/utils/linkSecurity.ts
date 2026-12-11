@@ -36,6 +36,47 @@ const SUSPICIOUS_TLDS = new Set([
   'mov',
 ]);
 
+// Legitimate email service providers (ESPs), click-trackers, and SaaS link wrappers
+// used routinely by real companies (banks, e-commerce, airlines, SaaS, notifications).
+export const TRUSTED_REDIRECT_ROOTS = new Set([
+  'sendgrid.net',
+  'mandrillapp.com',
+  'list-manage.com',
+  'mailchi.mp',
+  'hubspotlinks.com',
+  'hs-email.com',
+  'awstrack.me',
+  'mailgun.org',
+  'klaviyo.com',
+  'rs6.net',
+  'constantcontact.com',
+  'salesforce.com',
+  'exacttarget.com',
+  'pardot.com',
+  'marketo.com',
+  'mktroute.com',
+  'intercom-mail.com',
+  'intercom.io',
+  'zendesk.com',
+  'postmarkapp.com',
+  'sparkpostmail.com',
+  'mailjet.com',
+  'brevo.com',
+  'sendinblue.com',
+  'cust-email.com',
+  'click.email',
+  'links.gov',
+  'safelinks.protection.outlook.com',
+  'google.com',
+  'apple.com',
+  'microsoft.com',
+  'stripe.com',
+  'paypal.com',
+  'mercadolibre.com',
+  'mercadopago.com',
+  'amazon.com',
+]);
+
 export function getRegistrableDomain(hostname: string): string {
   const clean = (hostname || '').trim().toLowerCase().replace(/\.$/, '');
   const parts = clean.split('.').filter(Boolean);
@@ -74,7 +115,12 @@ export function isPrivateOrReservedIp(ip: string): boolean {
 
   // IPv6 checks
   if (clean === '::' || clean === '::1') return true;
-  if (clean.startsWith('fe80:') || clean.startsWith('fe90:') || clean.startsWith('fea0:') || clean.startsWith('feb0:')) {
+  if (
+    clean.startsWith('fe80:') ||
+    clean.startsWith('fe90:') ||
+    clean.startsWith('fea0:') ||
+    clean.startsWith('feb0:')
+  ) {
     return true; // link-local fe80::/10
   }
   if (clean.startsWith('fc') || clean.startsWith('fd')) {
@@ -82,6 +128,47 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   }
 
   return false;
+}
+
+export function validateImapHostname(
+  rawHost: string,
+  port: number = 993
+): { valid: boolean; host: string; reason?: string } {
+  const host = (rawHost || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!host) {
+    return { valid: false, host: '', reason: 'Ingresa el servidor IMAP (ej. outlook.office365.com).' };
+  }
+  if (port !== 993 && port !== 143) {
+    return {
+      valid: false,
+      host,
+      reason: 'Solo se permiten los puertos estándar IMAP 993 (SSL/TLS) o 143 (STARTTLS).',
+    };
+  }
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    !host.includes('.') ||
+    /[\s/@\\]/.test(host)
+  ) {
+    return {
+      valid: false,
+      host,
+      reason: 'Servidor IMAP interno o inválido no permitido.',
+    };
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) {
+    if (isPrivateOrReservedIp(host)) {
+      return {
+        valid: false,
+        host,
+        reason: 'Direcciones IP privadas o reservadas no permitidas para IMAP.',
+      };
+    }
+  }
+  return { valid: true, host };
 }
 
 export function validateExternalHttpUrl(rawUrl: string): {
@@ -184,6 +271,12 @@ export function extractSafeHtmlTitle(htmlSnippet: string): string {
     .slice(0, 100);
 }
 
+export function isTrustedRedirectInfrastructure(hostname: string): boolean {
+  const clean = (hostname || '').trim().toLowerCase();
+  const root = getRegistrableDomain(clean);
+  return TRUSTED_REDIRECT_ROOTS.has(clean) || TRUSTED_REDIRECT_ROOTS.has(root);
+}
+
 export function classifyDestination(params: {
   originalHost: string;
   finalHost: string;
@@ -195,6 +288,7 @@ export function classifyDestination(params: {
   verdict: LinkInspectionResult['verdict'];
   note: string;
 } {
+  const originalRoot = getRegistrableDomain(params.originalHost);
   const finalRoot = getRegistrableDomain(params.finalHost);
   const senderRoot = params.senderDomain
     ? getRegistrableDomain(params.senderDomain)
@@ -232,11 +326,22 @@ export function classifyDestination(params: {
     };
   }
 
-  if (params.redirectCount > 0 && senderRoot) {
+  if (
+    isTrustedRedirectInfrastructure(params.originalHost) ||
+    isTrustedRedirectInfrastructure(params.finalHost)
+  ) {
     return {
       matchesSenderDomain: false,
-      verdict: 'sospechoso',
-      note: `Redirige fuera del dominio del remitente hacia ${finalRoot}.`,
+      verdict: 'externo',
+      note: `Plataforma legítima de envíos o servicio externo (${finalRoot}).`,
+    };
+  }
+
+  if (params.redirectCount > 0 && originalRoot !== finalRoot && senderRoot) {
+    return {
+      matchesSenderDomain: false,
+      verdict: 'externo',
+      note: `Redirige a dominio externo (${finalRoot}); verifica si coincide con la empresa.`,
     };
   }
 

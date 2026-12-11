@@ -14,6 +14,7 @@ const LOG_FILTERS: Array<{ id: 'ALL' | LogTag; label: string }> = [
   { id: 'ELIMINADO - PHISHING', label: 'Phishing' },
   { id: 'LISTA NEGRA', label: 'Lista Negra' },
   { id: 'SPAM - PROMOCIÓN', label: 'Promoción' },
+  { id: 'ELIMINADO DE BANDEJA', label: 'Eliminados' },
   { id: 'OMITIDO - YA ETIQUETADO', label: 'Omitidos' },
 ];
 
@@ -32,6 +33,7 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
     switch (tag) {
       case 'ELIMINADO - PHISHING':
       case 'LISTA NEGRA':
+      case 'ELIMINADO DE BANDEJA':
       case 'ERROR - ANÁLISIS':
         return 'text-red-700';
       case 'SPAM - PROMOCIÓN':

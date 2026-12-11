@@ -2,6 +2,12 @@ export type TriageCategory = 'IMPORTANTE' | 'INFORMATIVO' | 'PROMOCION' | 'PHISH
 
 export type RiskLevel = 'alto' | 'medio' | 'bajo';
 
+export type MailProviderType = 'gmail' | 'imap';
+
+export type TriageFilterBucket = 'pendiente' | 'phishing' | 'spam' | 'relevante';
+
+export type DateSortOrder = 'newest' | 'oldest';
+
 export type TriageActionType =
   | 'SKIP'
   | 'LABEL_AND_SUMMARIZE'
@@ -16,8 +22,21 @@ export type LogTag =
   | 'LISTA NEGRA'
   | 'SPAM - PROMOCIÓN'
   | 'GUARDADO PARA RESUMEN'
+  | 'ELIMINADO DE BANDEJA'
   | 'ETIQUETA CREADA'
   | 'ERROR - ANÁLISIS';
+
+export interface ConnectedAccount {
+  id: string;
+  provider: MailProviderType;
+  email: string;
+  label: string;
+  imapSessionId?: string;
+  imapHost?: string;
+  imapPort?: number;
+  imapSecure?: boolean;
+  connectedAt: string;
+}
 
 export interface LinkInspectionResult {
   originalUrl: string;
@@ -37,17 +56,22 @@ export interface LinkInspectionResult {
 export interface EmailThread {
   id: string;
   threadId: string;
+  provider?: MailProviderType;
   from: string;
   subject: string;
   snippet: string;
   plainBody: string;
   links?: string[];
   receivedAt: string;
+  receivedTimestamp: number;
   isUnread: boolean;
   labels: string[];
   permalink: string;
   historyId?: string;
   status: 'pending' | 'labeled' | 'trashed' | 'spam';
+  triageCategory?: TriageCategory;
+  triageReason?: string;
+  triageSummary?: string;
 }
 
 export interface GeminiAnalysisResult {
@@ -62,6 +86,8 @@ export interface ProposedTriageAction {
   from: string;
   subject: string;
   permalink: string;
+  receivedAt?: string;
+  receivedTimestamp?: number;
   action: TriageActionType;
   logTag: LogTag;
   categoria?: TriageCategory;
@@ -70,6 +96,7 @@ export interface ProposedTriageAction {
   resumen: string;
   isWhitelisted: boolean;
   isBlacklisted?: boolean;
+  possibleFalsePositive?: boolean;
   linkInspections?: LinkInspectionResult[];
   selected: boolean;
 }
@@ -82,9 +109,17 @@ export interface DailySummaryItem {
   resumen: string;
   enlace: string;
   fecha: string;
+  receivedTimestamp?: number;
+  provider?: MailProviderType;
   dateKey: string;
   origen: 'lista_blanca' | 'gemini';
   categoria?: TriageCategory;
+}
+
+export interface DailyDigestReport {
+  lines: string[];
+  generatedAt: string;
+  itemCount: number;
 }
 
 export interface WhitelistEntry {

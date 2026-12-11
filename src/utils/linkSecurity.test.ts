@@ -6,7 +6,9 @@ import {
   extractSafeHtmlTitle,
   getRegistrableDomain,
   isPrivateOrReservedIp,
+  isTrustedRedirectInfrastructure,
   validateExternalHttpUrl,
+  validateImapHostname,
 } from './linkSecurity.ts';
 
 test('isPrivateOrReservedIp blocks loopback, private ranges, cloud metadata, and IPv6 local', () => {
@@ -29,6 +31,18 @@ test('validateExternalHttpUrl blocks localhost, non-http schemes, and embedded c
   assert.equal(validateExternalHttpUrl('https://user:pass@banco.com/login').valid, false);
   assert.equal(validateExternalHttpUrl('https://169.254.169.254/latest/meta-data').valid, false);
   assert.equal(validateExternalHttpUrl('https://www.bbva.mx/seguridad').valid, true);
+});
+
+test('validateImapHostname enforces SSRF protections and standard IMAP ports', () => {
+  assert.equal(validateImapHostname('localhost', 993).valid, false);
+  assert.equal(validateImapHostname('127.0.0.1', 993).valid, false);
+  assert.equal(validateImapHostname('169.254.169.254', 993).valid, false);
+  assert.equal(validateImapHostname('192.168.1.20', 993).valid, false);
+  assert.equal(validateImapHostname('mail.internal', 993).valid, false);
+  assert.equal(validateImapHostname('outlook.office365.com', 22).valid, false);
+  assert.equal(validateImapHostname('outlook.office365.com', 993).valid, true);
+  assert.equal(validateImapHostname('imap.mail.yahoo.com', 993).valid, true);
+  assert.equal(validateImapHostname('imap.zoho.com', 143).valid, true);
 });
 
 test('extractInspectableUrls pulls unique non-asset URLs from HTML and plain text', () => {
@@ -58,7 +72,7 @@ test('extractSafeHtmlTitle extracts and cleans HTML page titles', () => {
   );
 });
 
-test('classifyDestination distinguishes sender-domain matches from suspicious redirects', () => {
+test('classifyDestination reduces false positives for ESP trackers and clean corporate redirects', () => {
   const safe = classifyDestination({
     originalHost: 'click.bbva.com.mx',
     finalHost: 'www.bbva.com.mx',
@@ -68,6 +82,25 @@ test('classifyDestination distinguishes sender-domain matches from suspicious re
   });
   assert.equal(safe.verdict, 'coincide_remitente');
   assert.equal(safe.matchesSenderDomain, true);
+
+  assert.equal(isTrustedRedirectInfrastructure('u12345.ct.sendgrid.net'), true);
+  const espTracking = classifyDestination({
+    originalHost: 'u12345.ct.sendgrid.net',
+    finalHost: 'portal.aeromexico.com',
+    senderDomain: 'aeromexico.com',
+    redirectCount: 1,
+    reachable: true,
+  });
+  assert.equal(espTracking.verdict, 'coincide_remitente');
+
+  const espExternal = classifyDestination({
+    originalHost: 'links.list-manage.com',
+    finalHost: 'ticketmaster.com.mx',
+    senderDomain: 'eventos.com.mx',
+    redirectCount: 2,
+    reachable: true,
+  });
+  assert.equal(espExternal.verdict, 'externo');
 
   const phish = classifyDestination({
     originalHost: 'bit.ly',

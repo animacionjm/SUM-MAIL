@@ -1,6 +1,6 @@
 import type { EmailThread } from '../types/mail';
 
-const DB_NAME = 'sum_mail_thread_cache_v1';
+const DB_NAME = 'sum_mail_thread_cache_v2';
 const STORE_NAME = 'messages';
 const DB_VERSION = 1;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;

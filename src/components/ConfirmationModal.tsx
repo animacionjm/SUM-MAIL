@@ -1,27 +1,42 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
   Check,
   Link2,
   ShieldAlert,
+  ShieldCheck,
   Tag,
   Trash2,
   X,
 } from 'lucide-react';
-import { LinkInspectionResult, ProposedTriageAction } from '../types/mail';
-import { LABEL_NAME } from '../utils/triageEngine';
+import {
+  DateSortOrder,
+  LinkInspectionResult,
+  MailProviderType,
+  ProposedTriageAction,
+} from '../types/mail';
+import {
+  getActionFilterBucket,
+  LABEL_NAME,
+  sortByReceivedDate,
+} from '../utils/triageEngine';
 
 interface ConfirmationModalProps {
   isOpen: boolean;
+  provider?: MailProviderType;
   actions: ProposedTriageAction[];
   isExecuting: boolean;
   executionProgress?: string | null;
   onToggleSelect: (threadId: string) => void;
-  onToggleAll?: (selectAll: boolean) => void;
+  onToggleAll?: (selectAll: boolean, threadIds?: string[]) => void;
   onMarkAsLegit?: (threadId: string) => void;
+  onTrustAlways?: (threadId: string) => void;
   onCancel: () => void;
   onConfirm: () => void;
 }
+
+type ConfirmCategoryFilter = 'all' | 'phishing' | 'spam' | 'relevante';
 
 const VERDICT_META: Record<
   LinkInspectionResult['verdict'],
@@ -47,26 +62,64 @@ const VERDICT_META: Record<
 
 export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   isOpen,
+  provider = 'gmail',
   actions,
   isExecuting,
   executionProgress,
   onToggleSelect,
   onToggleAll,
   onMarkAsLegit,
+  onTrustAlways,
   onCancel,
   onConfirm,
 }) => {
+  const [categoryFilter, setCategoryFilter] = useState<ConfirmCategoryFilter>('all');
+  const [sortOrder, setSortOrder] = useState<DateSortOrder>('newest');
+
+  const actionable = useMemo(
+    () =>
+      actions.filter(
+        (a) =>
+          a.action === 'TRASH' ||
+          a.action === 'SPAM' ||
+          a.action === 'LABEL_AND_SUMMARIZE'
+      ),
+    [actions]
+  );
+
+  const counts = useMemo(() => {
+    let phishing = 0;
+    let spam = 0;
+    let relevante = 0;
+    for (const item of actionable) {
+      const b = getActionFilterBucket(item);
+      if (b === 'phishing') phishing += 1;
+      else if (b === 'spam') spam += 1;
+      else relevante += 1;
+    }
+    return { all: actionable.length, phishing, spam, relevante };
+  }, [actionable]);
+
+  const visibleActionable = useMemo(() => {
+    const filtered =
+      categoryFilter === 'all'
+        ? actionable
+        : actionable.filter((a) => getActionFilterBucket(a) === categoryFilter);
+    return sortByReceivedDate(filtered, sortOrder);
+  }, [actionable, categoryFilter, sortOrder]);
+
   if (!isOpen) return null;
 
-  const actionable = actions.filter(
-    (a) => a.action === 'TRASH' || a.action === 'SPAM' || a.action === 'LABEL_AND_SUMMARIZE'
-  );
   const skipped = actions.filter((a) => a.action === 'SKIP');
   const selected = actionable.filter((a) => a.selected);
 
   const trashCount = selected.filter((a) => a.action === 'TRASH').length;
   const spamCount = selected.filter((a) => a.action === 'SPAM').length;
   const labelCount = selected.filter((a) => a.action === 'LABEL_AND_SUMMARIZE').length;
+
+  const visibleSelectedCount = visibleActionable.filter((a) => a.selected).length;
+  const falsePositiveCount = actionable.filter((a) => a.possibleFalsePositive).length;
+  const accountLabel = provider === 'imap' ? 'tu correo' : 'tu cuenta de Gmail';
 
   return (
     <div
@@ -75,17 +128,17 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
       aria-modal="true"
       aria-labelledby="confirm-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full max-h-[88vh] flex flex-col shadow-xl">
+      <div className="bg-white border border-slate-200 rounded-xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-xl">
         <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4">
           <div>
             <h2
               id="confirm-modal-title"
               className="font-display text-lg font-semibold text-slate-900"
             >
-              Confirmar cambios en tu cuenta de Gmail
+              Confirmar cambios en {accountLabel}
             </h2>
             <p className="text-sm text-slate-600 mt-1">
-              Revisa las acciones propuestas antes de mover mensajes o aplicar la etiqueta{' '}
+              Filtra entre Phishing, Spam o Relevantes antes de mover mensajes o aplicar la etiqueta{' '}
               <span className="font-mono text-slate-900">{LABEL_NAME}</span>.
             </p>
           </div>
@@ -100,50 +153,103 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
           </button>
         </div>
 
-        {/* Summary counts */}
-        <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700 tabular-nums">
-          <div className="flex flex-wrap items-center gap-4">
-            <span>
-              <strong className="text-red-700">{trashCount}</strong> a Papelera (Phishing)
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              <strong className="text-amber-700">{spamCount}</strong> a Spam (Promoción)
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              <strong className="text-emerald-700">{labelCount}</strong> con etiqueta {LABEL_NAME} y leídos
-            </span>
-            {skipped.length > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-slate-500">
-                  {skipped.length} omitido(s) por ya tener etiqueta
-                </span>
-              </>
+        {/* Summary counts & Filter toolbar */}
+        <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 space-y-2.5 text-xs text-slate-700 tabular-nums">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <span>
+                <strong className="text-red-700">{trashCount}</strong> a Papelera (Phishing)
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="text-amber-700">{spamCount}</strong> a Spam (Promoción)
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="text-emerald-700">{labelCount}</strong> a Resumen y leídos
+              </span>
+              {skipped.length > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-slate-500">{skipped.length} omitido(s)</span>
+                </>
+              )}
+            </div>
+
+            {onToggleAll && visibleActionable.length > 0 && (
+              <button
+                type="button"
+                disabled={isExecuting}
+                onClick={() =>
+                  onToggleAll(
+                    visibleSelectedCount < visibleActionable.length,
+                    visibleActionable.map((v) => v.threadId)
+                  )
+                }
+                className="text-xs font-medium text-blue-700 hover:text-blue-900 underline cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {visibleSelectedCount < visibleActionable.length
+                  ? 'Seleccionar visibles'
+                  : 'Deseleccionar visibles'}
+              </button>
             )}
           </div>
-          {onToggleAll && actionable.length > 0 && (
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              className="inline-flex flex-wrap items-center p-1 bg-slate-200/70 rounded-lg"
+              role="group"
+              aria-label="Filtrar resultados de análisis"
+            >
+              {(
+                [
+                  { id: 'all', label: `Todos (${counts.all})` },
+                  { id: 'phishing', label: `Phishing (${counts.phishing})` },
+                  { id: 'spam', label: `Spam (${counts.spam})` },
+                  { id: 'relevante', label: `Relevantes (${counts.relevante})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(tab.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    categoryFilter === tab.id
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
             <button
               type="button"
-              disabled={isExecuting}
-              onClick={() => onToggleAll(selected.length < actionable.length)}
-              className="text-xs font-medium text-blue-700 hover:text-blue-900 underline cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              onClick={() => setSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer whitespace-nowrap"
             >
-              {selected.length < actionable.length
-                ? 'Seleccionar todo'
-                : 'Deseleccionar todo'}
+              <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{sortOrder === 'newest' ? 'Más reciente primero' : 'Más antiguo primero'}</span>
             </button>
+          </div>
+
+          {falsePositiveCount > 0 && (
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              Detectamos {falsePositiveCount} posible(s) falso(s) positivo(s) porque sus enlaces coinciden con el dominio real del remitente; se desmarcaron automáticamente para protegerlos.
+            </p>
           )}
         </div>
 
         <div className="overflow-y-auto px-6 py-4 divide-y divide-slate-200">
-          {actionable.length === 0 ? (
-            <p className="text-sm text-slate-600 py-4">
-              No hay acciones pendientes para aplicar. Los hilos seleccionados ya estaban etiquetados.
+          {visibleActionable.length === 0 ? (
+            <p className="text-sm text-slate-600 py-6 text-center">
+              {actionable.length === 0
+                ? 'No hay acciones pendientes para aplicar. Los hilos seleccionados ya estaban etiquetados.'
+                : 'No hay correos en esta categoría del análisis.'}
             </p>
           ) : (
-            actionable.map((item) => {
+            visibleActionable.map((item) => {
               const isTrash = item.action === 'TRASH';
               const isSpam = item.action === 'SPAM';
               const checkboxId = `confirm-thread-${item.threadId}`;
@@ -188,19 +294,33 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                               : 'Mover a Papelera (Phishing)'
                             : isSpam
                             ? 'Mover a Spam (Promoción)'
-                            : `Etiquetar ${LABEL_NAME}, marcar leído y resumir`}
+                            : `Etiquetar ${LABEL_NAME}, leer y resumir`}
                         </span>
                       </span>
                     </div>
 
-                    <p className="text-xs text-slate-500 mt-0.5 truncate">
-                      De: {item.from} ·{' '}
-                      {item.isBlacklisted
-                        ? 'Lista Negra'
-                        : item.isWhitelisted
-                        ? 'Lista Blanca'
-                        : item.categoria}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
+                      <span className="truncate max-w-full">
+                        De: {item.from} ·{' '}
+                        {item.isBlacklisted
+                          ? 'Lista Negra'
+                          : item.isWhitelisted
+                          ? 'Lista Blanca'
+                          : item.categoria}
+                      </span>
+                      {item.receivedAt && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">{item.receivedAt}</span>
+                        </>
+                      )}
+                    </div>
+
+                    {item.possibleFalsePositive && (
+                      <div className="mt-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-900">
+                        Posible falso positivo: el enlace verificado apunta al dominio oficial del remitente. Se desmarcó para evitar borrar un correo real.
+                      </div>
+                    )}
 
                     <p className="text-sm text-slate-700 mt-1.5 leading-relaxed">
                       {item.action === 'LABEL_AND_SUMMARIZE' ? item.resumen : item.razon}
@@ -251,16 +371,29 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                       </div>
                     )}
 
-                    {isTrash && onMarkAsLegit && (
-                      <div className="mt-2">
-                        <button
-                          type="button"
-                          disabled={isExecuting}
-                          onClick={() => onMarkAsLegit(item.threadId)}
-                          className="text-xs font-medium text-blue-700 hover:text-blue-900 underline cursor-pointer disabled:opacity-50"
-                        >
-                          No es phishing · Resumir como seguro
-                        </button>
+                    {isTrash && (onMarkAsLegit || onTrustAlways) && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-4">
+                        {onMarkAsLegit && (
+                          <button
+                            type="button"
+                            disabled={isExecuting}
+                            onClick={() => onMarkAsLegit(item.threadId)}
+                            className="text-xs font-medium text-blue-700 hover:text-blue-900 underline cursor-pointer disabled:opacity-50"
+                          >
+                            No es phishing · Resumir como seguro
+                          </button>
+                        )}
+                        {onTrustAlways && (
+                          <button
+                            type="button"
+                            disabled={isExecuting}
+                            onClick={() => onTrustAlways(item.threadId)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-900 underline cursor-pointer disabled:opacity-50"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Confiar siempre (Lista Blanca)</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -274,7 +407,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
           <p className="text-xs text-slate-600 flex items-center gap-1.5">
             <ShieldAlert className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
             <span>
-              Esta acción modificará los hilos en Gmail y registrará los remitentes de phishing en Lista Negra.
+              Esta acción modificará los hilos seleccionados en {accountLabel} y registrará el phishing confirmado en Lista Negra.
             </span>
           </p>
           <div className="flex items-center gap-3 ml-auto">

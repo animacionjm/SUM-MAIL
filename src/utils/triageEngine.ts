@@ -1,9 +1,11 @@
 import {
   BlacklistEntry,
   DailySummaryItem,
+  DateSortOrder,
   EmailThread,
   GeminiAnalysisResult,
   ProposedTriageAction,
+  TriageFilterBucket,
   WhitelistEntry,
 } from '../types/mail';
 
@@ -12,7 +14,7 @@ export const MAX_THREADS_PER_RUN = 100;
 export const MAX_BODY_LENGTH = 3000;
 
 /**
- * Extracts and normalizes an email address from a Gmail "From" header.
+ * Extracts and normalizes an email address from a Gmail/IMAP "From" header.
  * Example: 'Stripe Billing <facturacion@stripe.com>' -> 'facturacion@stripe.com'
  */
 export function extractEmailAddress(fromHeader: string): string {
@@ -145,7 +147,7 @@ export function truncatePlainBody(
 }
 
 /**
- * Formats timestamp in es-MX HH:MM format matching Apps Script.
+ * Formats timestamp in es-MX HH:MM format (used for execution log timestamps).
  */
 export function formatMexicanTime(date: Date = new Date()): string {
   return date.toLocaleTimeString('es-MX', {
@@ -153,6 +155,107 @@ export function formatMexicanTime(date: Date = new Date()): string {
     minute: '2-digit',
     hour12: false,
   });
+}
+
+const SPANISH_SHORT_MONTHS = [
+  'ene',
+  'feb',
+  'mar',
+  'abr',
+  'may',
+  'jun',
+  'jul',
+  'ago',
+  'sep',
+  'oct',
+  'nov',
+  'dic',
+];
+
+/**
+ * Formats full date and time consistently in Spanish (e.g. "10 dic 2026, 14:25").
+ */
+export function formatMexicanDateTime(date: Date = new Date()): string {
+  const validDate = Number.isNaN(date.getTime()) ? new Date() : date;
+  const day = String(validDate.getDate()).padStart(2, '0');
+  const month = SPANISH_SHORT_MONTHS[validDate.getMonth()] || 'ene';
+  const year = validDate.getFullYear();
+  const hours = String(validDate.getHours()).padStart(2, '0');
+  const minutes = String(validDate.getMinutes()).padStart(2, '0');
+  return `${day} ${month} ${year}, ${hours}:${minutes}`;
+}
+
+/**
+ * Sorts items cleanly by receivedTimestamp (newest or oldest first).
+ */
+export function sortByReceivedDate<T extends { receivedTimestamp?: number }>(
+  items: T[],
+  order: DateSortOrder
+): T[] {
+  return [...items].sort((a, b) => {
+    const ta = a.receivedTimestamp ?? 0;
+    const tb = b.receivedTimestamp ?? 0;
+    return order === 'oldest' ? ta - tb : tb - ta;
+  });
+}
+
+/**
+ * Maps a thread to its post-analysis filter bucket: phishing, spam, relevante, or pendiente.
+ */
+export function getThreadFilterBucket(thread: EmailThread): TriageFilterBucket {
+  if (thread.triageCategory === 'PHISHING' || thread.status === 'trashed') {
+    return 'phishing';
+  }
+  if (thread.triageCategory === 'PROMOCION' || thread.status === 'spam') {
+    return 'spam';
+  }
+  if (
+    thread.triageCategory === 'IMPORTANTE' ||
+    thread.triageCategory === 'INFORMATIVO' ||
+    thread.status === 'labeled' ||
+    hasTargetLabel(thread.labels, LABEL_NAME)
+  ) {
+    return 'relevante';
+  }
+  return 'pendiente';
+}
+
+/**
+ * Maps a proposed confirmation action to its filter bucket.
+ */
+export function getActionFilterBucket(
+  action: ProposedTriageAction
+): 'phishing' | 'spam' | 'relevante' {
+  if (action.action === 'TRASH' || action.categoria === 'PHISHING') {
+    return 'phishing';
+  }
+  if (action.action === 'SPAM' || action.categoria === 'PROMOCION') {
+    return 'spam';
+  }
+  return 'relevante';
+}
+
+/**
+ * Detects likely phishing false positives where link inspection verified that all
+ * reachable URLs point directly to the sender's official domain.
+ */
+export function shouldAutoUncheckPhishing(action: ProposedTriageAction): boolean {
+  if (action.action !== 'TRASH' || action.isBlacklisted) {
+    return false;
+  }
+  const inspections = action.linkInspections;
+  if (!inspections || inspections.length === 0) {
+    return false;
+  }
+  const hasHighRiskLink = inspections.some((l) => l.verdict === 'sospechoso');
+  if (hasHighRiskLink) {
+    return false;
+  }
+  const reachableLinks = inspections.filter((l) => l.verdict !== 'inacceso');
+  if (reachableLinks.length === 0) {
+    return false;
+  }
+  return reachableLinks.every((l) => l.matchesSenderDomain === true);
 }
 
 /**
@@ -191,6 +294,8 @@ export function buildProposedAction(
       from: thread.from,
       subject: thread.subject,
       permalink: thread.permalink,
+      receivedAt: thread.receivedAt,
+      receivedTimestamp: thread.receivedTimestamp,
       action: 'SKIP',
       logTag: 'OMITIDO - YA ETIQUETADO',
       razon: `El hilo ya cuenta con la etiqueta ${labelName}.`,
@@ -207,6 +312,8 @@ export function buildProposedAction(
       from: thread.from,
       subject: thread.subject,
       permalink: thread.permalink,
+      receivedAt: thread.receivedAt,
+      receivedTimestamp: thread.receivedTimestamp,
       action: 'TRASH',
       logTag: 'LISTA NEGRA',
       categoria: 'PHISHING',
@@ -225,6 +332,8 @@ export function buildProposedAction(
       from: thread.from,
       subject: thread.subject,
       permalink: thread.permalink,
+      receivedAt: thread.receivedAt,
+      receivedTimestamp: thread.receivedTimestamp,
       action: 'LABEL_AND_SUMMARIZE',
       logTag: 'LISTA BLANCA',
       categoria: 'IMPORTANTE',
@@ -243,6 +352,8 @@ export function buildProposedAction(
       from: thread.from,
       subject: thread.subject,
       permalink: thread.permalink,
+      receivedAt: thread.receivedAt,
+      receivedTimestamp: thread.receivedTimestamp,
       action: 'ERROR',
       logTag: 'ERROR - ANÁLISIS',
       razon: 'No se recibió respuesta de análisis.',
@@ -259,6 +370,8 @@ export function buildProposedAction(
       from: thread.from,
       subject: thread.subject,
       permalink: thread.permalink,
+      receivedAt: thread.receivedAt,
+      receivedTimestamp: thread.receivedTimestamp,
       action: 'TRASH',
       logTag: 'ELIMINADO - PHISHING',
       categoria: analysis.categoria,
@@ -277,6 +390,8 @@ export function buildProposedAction(
       from: thread.from,
       subject: thread.subject,
       permalink: thread.permalink,
+      receivedAt: thread.receivedAt,
+      receivedTimestamp: thread.receivedTimestamp,
       action: 'SPAM',
       logTag: 'SPAM - PROMOCIÓN',
       categoria: analysis.categoria,
@@ -294,6 +409,8 @@ export function buildProposedAction(
     from: thread.from,
     subject: thread.subject,
     permalink: thread.permalink,
+    receivedAt: thread.receivedAt,
+    receivedTimestamp: thread.receivedTimestamp,
     action: 'LABEL_AND_SUMMARIZE',
     logTag: 'GUARDADO PARA RESUMEN',
     categoria: analysis.categoria,
@@ -307,16 +424,22 @@ export function buildProposedAction(
 }
 
 /**
- * Registers or updates phishing senders into the blacklist upon confirmation.
+ * Registers or updates phishing senders into the blacklist upon confirmation,
+ * automatically excluding any senders present in the trusted whitelist.
  */
 export function registerPhishingBlacklistEntries(
   current: BlacklistEntry[],
   phishingItems: Array<{ from: string; razon: string }>,
-  dateStr: string = new Date().toISOString().slice(0, 10)
+  dateStr: string = new Date().toISOString().slice(0, 10),
+  whitelist: WhitelistEntry[] = []
 ): BlacklistEntry[] {
   let next = [...current];
 
   for (const item of phishingItems) {
+    if (whitelist.length > 0 && estaEnListaBlanca(item.from, whitelist)) {
+      continue;
+    }
+
     const email = extractEmailAddress(item.from);
     if (!email || !email.includes('@')) continue;
     const domain = extractDomain(email);
@@ -399,7 +522,7 @@ export function formatSummaryMarkdown(summaries: DailySummaryItem[]): string {
   for (const item of summaries) {
     lines.push(`## ${item.asunto}`);
     lines.push(`- **De:** ${item.remitente}`);
-    lines.push(`- **Hora:** ${item.fecha}`);
+    lines.push(`- **Fecha:** ${item.fecha}`);
     if (item.categoria) {
       lines.push(`- **Categoría:** ${item.categoria}`);
     }

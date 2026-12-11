@@ -1,4 +1,9 @@
-import { EmailThread, GeminiAnalysisResult, LinkInspectionResult } from '../types/mail';
+import {
+  DailySummaryItem,
+  EmailThread,
+  GeminiAnalysisResult,
+  LinkInspectionResult,
+} from '../types/mail';
 import {
   extractPlainTextFromPayload,
   extractRawBodyVariantsFromPayload,
@@ -23,7 +28,7 @@ import {
   savePersistentCachedThreads,
 } from '../utils/threadCache';
 import {
-  formatMexicanTime,
+  formatMexicanDateTime,
   LABEL_NAME,
   MAX_BODY_LENGTH,
   MAX_THREADS_PER_RUN,
@@ -47,6 +52,7 @@ interface GmailLabel {
 }
 
 interface CachedLabelsState {
+  token: string;
   fetchedAt: number;
   labelId: string | null;
   labelsMap: Map<string, string>;
@@ -67,7 +73,7 @@ export function clearGmailCache(): void {
   void clearPersistentThreadCache();
 }
 
-async function postApiJson<T>(url: string, body: unknown): Promise<T> {
+export async function postApiJson<T>(url: string, body: unknown): Promise<T> {
   for (let attempt = 0; attempt <= MAX_API_PROXY_RETRIES; attempt++) {
     const response = await fetch(url, {
       method: 'POST',
@@ -132,6 +138,21 @@ export async function analyzeEmailBatchWithGemini(
   }>('/api/analyze-batch', { emails });
 
   return data.results || [];
+}
+
+export async function generateDailyDigestReport(
+  items: DailySummaryItem[]
+): Promise<string[]> {
+  const data = await postApiJson<{ lines?: string[] }>('/api/daily-digest', {
+    items: items.map((i) => ({
+      remitente: i.remitente,
+      asunto: i.asunto,
+      resumen: i.resumen,
+      fecha: i.fecha,
+      categoria: i.categoria || (i.origen === 'lista_blanca' ? 'IMPORTANTE' : 'INFORMATIVO'),
+    })),
+  });
+  return data.lines || [];
 }
 
 export async function inspectEmailLinks(
@@ -232,6 +253,7 @@ async function findOrCreateLabel(
   const now = Date.now();
   if (
     labelsCache &&
+    labelsCache.token === accessToken &&
     now - labelsCache.fetchedAt < LABELS_CACHE_TTL_MS &&
     (labelsCache.labelId || !createIfMissing)
   ) {
@@ -273,11 +295,21 @@ async function findOrCreateLabel(
     );
     targetLabelId = createdLabel.id;
     labelsMap.set(createdLabel.id, createdLabel.name);
-    labelsCache = { fetchedAt: Date.now(), labelId: targetLabelId, labelsMap };
+    labelsCache = {
+      token: accessToken,
+      fetchedAt: Date.now(),
+      labelId: targetLabelId,
+      labelsMap,
+    };
     return { labelId: targetLabelId, created: true, labelsMap };
   }
 
-  labelsCache = { fetchedAt: Date.now(), labelId: targetLabelId, labelsMap };
+  labelsCache = {
+    token: accessToken,
+    fetchedAt: Date.now(),
+    labelId: targetLabelId,
+    labelsMap,
+  };
   return { labelId: targetLabelId, created: false, labelsMap };
 }
 
@@ -314,7 +346,7 @@ async function fetchThreadsByRefsInternal(
       const stillMissing: Array<{ id: string; threadId: string }> = [];
       for (const ref of missingFromMemory) {
         const hit = persisted.get(ref.id);
-        if (hit) {
+        if (hit && typeof hit.receivedTimestamp === 'number') {
           messageCache.set(ref.id, hit);
           resolvedByThreadId.set(ref.threadId, hit);
         } else {
@@ -335,7 +367,6 @@ async function fetchThreadsByRefsInternal(
     const chunk = toFetch.slice(index, index + chunkSize);
 
     try {
-      // messages.get costs 5 quota units (half of threads.get's 10 units) and downloads only 1 message
       const chunkResults = await Promise.all(
         chunk.map(async (ref) => {
           const msgData = await fetchGmailJson<{
@@ -378,12 +409,14 @@ async function fetchThreadsByRefsInternal(
           const entry: EmailThread = {
             id: msgData.id,
             threadId: msgData.threadId || ref.threadId,
+            provider: 'gmail',
             from,
             subject,
             snippet: msgData.snippet || '',
             plainBody: plainBody || msgData.snippet || '',
             links,
-            receivedAt: formatMexicanTime(receivedDate),
+            receivedAt: formatMexicanDateTime(receivedDate),
+            receivedTimestamp: receivedDate.getTime(),
             isUnread: labelIds.includes('UNREAD'),
             labels: labelNames,
             permalink: `https://mail.google.com/mail/u/0/#inbox/${msgData.threadId || ref.threadId}`,
@@ -487,7 +520,6 @@ export async function fetchGmailUnreadThreads(
     resultSizeEstimate?: number;
   };
 
-  // Fetch labels and first 500 unread message refs in parallel (5 quota units per list page)
   const [{ labelId, labelsMap }, firstPage] = await Promise.all([
     findOrCreateLabel(accessToken, false),
     fetchGmailJson<MessagesListResponse>(buildListUrl(), accessToken),
@@ -500,7 +532,6 @@ export async function fetchGmailUnreadThreads(
   let lastResultSizeEstimate = firstPage.resultSizeEstimate;
   let pageCount = 1;
 
-  // Paginate lightweight ID-only stubs so the unread backlog count is accurate beyond 200
   while (nextPageToken && pageCount < MAX_LIST_PAGES) {
     const nextPage = await fetchGmailJson<MessagesListResponse>(
       buildListUrl(nextPageToken),

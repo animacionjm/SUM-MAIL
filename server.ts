@@ -1,15 +1,20 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import dns from 'dns/promises';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
 import { createServer as createViteServer } from 'vite';
 import {
   classifyDestination,
+  extractInspectableUrls,
   extractSafeHtmlTitle,
   isPrivateOrReservedIp,
   validateExternalHttpUrl,
+  validateImapHostname,
 } from './src/utils/linkSecurity.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -17,6 +22,124 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const MAX_BODY_LENGTH = 3000;
+const IMAP_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+
+interface ImapSession {
+  id: string;
+  email: string;
+  password: string;
+  host: string;
+  port: number;
+  secure: boolean;
+  createdAt: number;
+  lastUsedAt: number;
+}
+
+const imapSessions = new Map<string, ImapSession>();
+
+const SPANISH_SHORT_MONTHS = [
+  'ene',
+  'feb',
+  'mar',
+  'abr',
+  'may',
+  'jun',
+  'jul',
+  'ago',
+  'sep',
+  'oct',
+  'nov',
+  'dic',
+];
+
+function formatImapDateTime(date: Date): string {
+  const valid = Number.isNaN(date.getTime()) ? new Date() : date;
+  const day = String(valid.getDate()).padStart(2, '0');
+  const month = SPANISH_SHORT_MONTHS[valid.getMonth()] || 'ene';
+  const year = valid.getFullYear();
+  const hours = String(valid.getHours()).padStart(2, '0');
+  const minutes = String(valid.getMinutes()).padStart(2, '0');
+  return `${day} ${month} ${year}, ${hours}:${minutes}`;
+}
+
+function getActiveImapSession(sessionId: string): ImapSession | null {
+  if (!sessionId) return null;
+  const session = imapSessions.get(sessionId);
+  if (!session) return null;
+  if (Date.now() - session.lastUsedAt > IMAP_SESSION_TTL_MS) {
+    imapSessions.delete(sessionId);
+    return null;
+  }
+  session.lastUsedAt = Date.now();
+  return session;
+}
+
+async function assertPublicImapHostname(rawHost: string, port: number): Promise<string> {
+  const check = validateImapHostname(rawHost, port);
+  if (!check.valid) {
+    throw new Error(check.reason || 'Servidor IMAP inválido.');
+  }
+  const resolved = await dns.lookup(check.host, { all: true });
+  if (
+    resolved.length === 0 ||
+    resolved.some((entry) => isPrivateOrReservedIp(entry.address))
+  ) {
+    throw new Error('El servidor IMAP apunta a una dirección privada o reservada bloqueada.');
+  }
+  return check.host;
+}
+
+function createImapClient(session: {
+  email: string;
+  password: string;
+  host: string;
+  port: number;
+  secure: boolean;
+}): ImapFlow {
+  return new ImapFlow({
+    host: session.host,
+    port: session.port,
+    secure: session.secure,
+    auth: {
+      user: session.email,
+      pass: session.password,
+    },
+    logger: false,
+    connectionTimeout: 12000,
+    greetingTimeout: 10000,
+    socketTimeout: 20000,
+  });
+}
+
+function formatImapErrorMessage(error: unknown): string {
+  const err = error as Error & { authenticationFailed?: boolean; responseText?: string };
+  const msg = `${err.message || ''} ${err.responseText || ''}`.toLowerCase();
+  if (
+    err.authenticationFailed ||
+    msg.includes('authenticationfailed') ||
+    msg.includes('invalid credentials') ||
+    msg.includes('login failed')
+  ) {
+    return 'Credenciales IMAP rechazadas. En Outlook, Yahoo o iCloud recuerda usar una contraseña de aplicación.';
+  }
+  if (msg.includes('timeout') || msg.includes('etimedout')) {
+    return 'Tiempo de espera agotado al conectar con el servidor IMAP. Verifica el servidor y puerto.';
+  }
+  if (msg.includes('enotfound') || msg.includes('eai_again')) {
+    return 'No se encontró el servidor IMAP indicado. Verifica el nombre del host.';
+  }
+  return err.message || 'No se pudo completar la conexión IMAP.';
+}
+
+const ANTI_FALSE_POSITIVE_PROMPT = [
+  'Eres un especialista en ciberseguridad y clasificación de correo electrónico.',
+  'Clasifica cada correo en exactamente una categoría:',
+  '- PHISHING: SOLO cuando haya señales claras de engaño o suplantación (dominio falso o lookalike, incoherencia grave entre remitente y marca suplantada, solicitud explícita de contraseñas/NIP/códigos OTP o rescate financiero fraudulento).',
+  '- PROMOCION: boletines comerciales, descuentos, ofertas masivas, marketing o campañas promocionales legítimas.',
+  '- IMPORTANTE: mensajes de trabajo, clientes, compras reales, facturas, transferencias bancarias legítimas, alertas reales de cuenta o seguridad, o acciones requeridas.',
+  '- INFORMATIVO: notificaciones legítimas de plataformas, confirmaciones de envío, recibos automáticos, avisos de sistema o resúmenes sin urgencia crítica.',
+  'REGLA ANTI-FALSOS POSITIVOS: NO marques como PHISHING correos reales de bancos, comercios, servicios en la nube, paqueterías o empresas legítimas solo porque usen tono de alerta o enlaces de seguimiento (sendgrid, mailchimp, hubspot, awstrack, etc.). Si tienes duda razonable entre phishing y notificación corporativa legítima, clasifícalo como INFORMATIVO o PROMOCION en lugar de PHISHING.',
+].join('\n');
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -194,8 +317,7 @@ async function startServer() {
           `Asunto: ${asunto}`,
           `Cuerpo (extracto hasta 3000 caracteres):\n${bodyExcerpt}`,
         ].join('\n\n'),
-        systemInstruction:
-          'Eres un especialista en ciberseguridad y clasificación de correo electrónico. Clasifica cada correo en exactamente una categoría: PHISHING (suplantación de identidad, enlaces maliciosos, urgencia falsa, solicitud de claves/pagos sospechosos), PROMOCION (publicidad, boletines comerciales, ofertas masivas, marketing), IMPORTANTE (mensajes de trabajo, clientes, facturación real, seguridad legítima o acciones requeridas) o INFORMATIVO (notificaciones legítimas sin urgencia crítica). Devuelve un resumen breve y claro en español (máximo 2 oraciones) y una razón puntual.',
+        systemInstruction: `${ANTI_FALSE_POSITIVE_PROMPT}\nDevuelve un resumen breve y claro en español (máximo 2 oraciones) y una razón puntual.`,
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -247,7 +369,7 @@ async function startServer() {
     }
   });
 
-  // Batch analysis (1 Gemini call for up to 10 threads)
+  // Batch analysis (1 Gemini call for up to 35 threads)
   app.post('/api/analyze-batch', async (req, res) => {
     try {
       const bodyPayload = (req.body || {}) as {
@@ -278,8 +400,7 @@ async function startServer() {
         contents: `Analiza cada correo del siguiente arreglo JSON y devuelve un resultado para cada threadId exacto:\n\n${JSON.stringify(
           serializedBatch
         )}`,
-        systemInstruction:
-          'Eres un especialista en ciberseguridad y clasificación de correo electrónico. Para cada correo de entrada, devuelve un objeto en español con su threadId exacto, categoria (PHISHING, PROMOCION, IMPORTANTE o INFORMATIVO), resumen (máximo 2 oraciones claras), nivelRiesgo (alto, medio o bajo) y razon breve.',
+        systemInstruction: `${ANTI_FALSE_POSITIVE_PROMPT}\nPara cada correo de entrada, devuelve un objeto en español con su threadId exacto, categoria (PHISHING, PROMOCION, IMPORTANTE o INFORMATIVO), resumen (máximo 2 oraciones claras), nivelRiesgo (alto, medio o bajo) y razon breve.`,
         responseSchema: {
           type: Type.ARRAY,
           items: {
@@ -327,6 +448,384 @@ async function startServer() {
         console.error('Error in /api/analyze-batch:', error);
       }
       res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // 6-line executive digest of the most important daily summary items
+  app.post('/api/daily-digest', async (req, res) => {
+    try {
+      const bodyPayload = (req.body || {}) as {
+        items?: Array<{
+          remitente?: string;
+          asunto?: string;
+          resumen?: string;
+          fecha?: string;
+          categoria?: string;
+        }>;
+      };
+      const rawItems = Array.isArray(bodyPayload.items) ? bodyPayload.items : [];
+      if (rawItems.length === 0) {
+        res.status(400).json({
+          error: 'Necesitas al menos un correo resumido para generar el resumen ejecutivo de 6 líneas.',
+        });
+        return;
+      }
+
+      // Prioritize IMPORTANTE items first, capped at 50 items to stay well within token budget
+      const sortedForPrompt = [...rawItems]
+        .sort((a, b) => {
+          const aImp = (a.categoria || '').toUpperCase() === 'IMPORTANTE' ? 1 : 0;
+          const bImp = (b.categoria || '').toUpperCase() === 'IMPORTANTE' ? 1 : 0;
+          return bImp - aImp;
+        })
+        .slice(0, 50)
+        .map((item) => ({
+          categoria: item.categoria || 'INFORMATIVO',
+          fecha: item.fecha || '',
+          remitente: String(item.remitente || '').slice(0, 100),
+          asunto: String(item.asunto || '').slice(0, 150),
+          resumen: String(item.resumen || '').slice(0, 320),
+        }));
+
+      const ai = getGeminiClient();
+      const response = await generateWithFallback(ai, {
+        contents: `Genera un resumen ejecutivo de exactamente 6 líneas claras en español con lo más importante de estos correos:\n\n${JSON.stringify(
+          sortedForPrompt
+        )}`,
+        systemInstruction:
+          'Eres un asistente ejecutivo. Resume lo más crítico e importante de los correos recibidos en exactamente 6 líneas breves y accionables en español. Prioriza absolutamente los correos marcados como IMPORTANTE (trabajo, clientes, fechas límite, bancos, facturas o seguridad). Si hay pocos correos importantes, completa las 6 líneas con los puntos informativos más útiles sin inventar información.',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            lines: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Arreglo con exactamente 6 líneas breves en español.',
+            },
+          },
+          required: ['lines'],
+        },
+      });
+
+      const rawText = (response.text ?? '')
+        .trim()
+        .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
+        .trim();
+      if (!rawText) {
+        res.status(502).json({
+          error: 'Gemini no devolvió contenido estructurado para el resumen de 6 líneas.',
+        });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText) as { lines?: unknown };
+      const lines = Array.isArray(parsed.lines)
+        ? parsed.lines
+            .map((line) =>
+              String(line || '')
+                .replace(/^\s*(?:\d+[.)]\s*|[-•*]\s*)/, '')
+                .trim()
+            )
+            .filter(Boolean)
+            .slice(0, 6)
+        : [];
+
+      if (lines.length === 0) {
+        res.status(502).json({
+          error: 'No se pudieron extraer las 6 líneas del resumen ejecutivo.',
+        });
+        return;
+      }
+
+      res.json({ lines });
+    } catch (error: unknown) {
+      const formatted = formatGeminiError(error);
+      console.error('Error in /api/daily-digest:', error);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // Connect a non-Gmail IMAP account (credentials stay strictly in server memory)
+  app.post('/api/imap/connect', async (req, res) => {
+    const body = (req.body || {}) as {
+      email?: unknown;
+      password?: unknown;
+      host?: unknown;
+      port?: unknown;
+      secure?: unknown;
+    };
+
+    const email = typeof body.email === 'string' ? body.email.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const rawHost = typeof body.host === 'string' ? body.host.trim() : '';
+    const port = typeof body.port === 'number' ? body.port : Number(body.port || 993);
+    const secure = typeof body.secure === 'boolean' ? body.secure : port === 993;
+
+    if (!email || !email.includes('@') || !password) {
+      res.status(400).json({
+        error: 'Ingresa el correo electrónico y la contraseña o contraseña de aplicación.',
+      });
+      return;
+    }
+
+    let safeHost: string;
+    try {
+      safeHost = await assertPublicImapHostname(rawHost, port);
+    } catch (err: unknown) {
+      const e = err as Error;
+      res.status(400).json({ error: e.message || 'Servidor IMAP no válido.' });
+      return;
+    }
+
+    const client = createImapClient({
+      email,
+      password,
+      host: safeHost,
+      port,
+      secure,
+    });
+
+    try {
+      await client.connect();
+      const lock = await client.getMailboxLock('INBOX');
+      try {
+        // Verify INBOX access
+      } finally {
+        lock.release();
+      }
+      await client.logout();
+
+      const sessionId = crypto.randomUUID();
+      const now = Date.now();
+      imapSessions.set(sessionId, {
+        id: sessionId,
+        email,
+        password,
+        host: safeHost,
+        port,
+        secure,
+        createdAt: now,
+        lastUsedAt: now,
+      });
+
+      res.json({
+        sessionId,
+        email,
+        host: safeHost,
+        port,
+        secure,
+      });
+    } catch (err: unknown) {
+      try {
+        client.close();
+      } catch {
+        // Ignore close errors
+      }
+      res.status(401).json({ error: formatImapErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/imap/disconnect', (req, res) => {
+    const body = (req.body || {}) as { sessionId?: unknown };
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+    if (sessionId) {
+      imapSessions.delete(sessionId);
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/imap/unread', async (req, res) => {
+    const body = (req.body || {}) as { sessionId?: unknown; limit?: unknown };
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+    const session = getActiveImapSession(sessionId);
+    if (!session) {
+      res.status(401).json({
+        error: 'La sesión IMAP expiró o no existe. Vuelve a conectar la cuenta.',
+      });
+      return;
+    }
+
+    const limit = Math.min(Math.max(Number(body.limit) || 100, 1), 300);
+    const client = createImapClient(session);
+
+    try {
+      await client.connect();
+      const lock = await client.getMailboxLock('INBOX');
+      const threads: Array<Record<string, unknown>> = [];
+      let totalRemainingCount = 0;
+
+      try {
+        const searchResult = await client.search({ seen: false }, { uid: true });
+        const allUnseenUids = Array.isArray(searchResult) ? searchResult : [];
+        const sortedDesc = [...allUnseenUids].sort((a, b) => b - a);
+        totalRemainingCount = sortedDesc.length;
+        const targetUids = sortedDesc.slice(0, limit);
+
+        if (targetUids.length > 0) {
+          for await (const msg of client.fetch(
+            targetUids,
+            { uid: true, envelope: true, flags: true, internalDate: true, source: true },
+            { uid: true }
+          )) {
+            const parsed = await simpleParser(msg.source || Buffer.alloc(0));
+            const fromAddr =
+              parsed.from?.text ||
+              msg.envelope?.from?.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join(', ') ||
+              'Remitente desconocido';
+            const subject = parsed.subject || msg.envelope?.subject || '(Sin asunto)';
+            const plainText = (parsed.text || '').trim();
+            const htmlText = typeof parsed.html === 'string' ? parsed.html : '';
+            const cleanedPlain = (
+              plainText ||
+              htmlText
+                .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+                .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+            ).substring(0, MAX_BODY_LENGTH);
+
+            const receivedDate =
+              parsed.date ||
+              (msg.internalDate instanceof Date ? msg.internalDate : new Date());
+            const links = extractInspectableUrls(cleanedPlain, htmlText, 4);
+            const flagsList = Array.from(msg.flags || []);
+
+            threads.push({
+              id: String(msg.uid),
+              threadId: `imap-${msg.uid}`,
+              provider: 'imap',
+              from: fromAddr,
+              subject,
+              snippet: cleanedPlain.slice(0, 160),
+              plainBody: cleanedPlain || subject,
+              links,
+              receivedAt: formatImapDateTime(receivedDate),
+              receivedTimestamp: receivedDate.getTime(),
+              isUnread: !flagsList.includes('\\Seen'),
+              labels: flagsList.includes('IA-Resumidos')
+                ? ['INBOX', 'IA-Resumidos']
+                : ['INBOX'],
+              permalink: `mailto:${encodeURIComponent(fromAddr)}`,
+              status: 'pending',
+            });
+          }
+        }
+      } finally {
+        lock.release();
+      }
+
+      await client.logout();
+      threads.sort(
+        (a, b) => Number(b.receivedTimestamp || 0) - Number(a.receivedTimestamp || 0)
+      );
+      res.json({ threads, totalRemainingCount });
+    } catch (err: unknown) {
+      try {
+        client.close();
+      } catch {
+        // Ignore
+      }
+      res.status(500).json({ error: formatImapErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/imap/actions', async (req, res) => {
+    const body = (req.body || {}) as {
+      sessionId?: unknown;
+      actions?: Array<{
+        threadId: string;
+        action: 'LABEL_AND_SUMMARIZE' | 'TRASH' | 'SPAM';
+      }>;
+    };
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+    const session = getActiveImapSession(sessionId);
+    if (!session) {
+      res.status(401).json({
+        error: 'La sesión IMAP expiró o no existe. Vuelve a conectar la cuenta.',
+      });
+      return;
+    }
+
+    const actions = Array.isArray(body.actions) ? body.actions : [];
+    if (actions.length === 0) {
+      res.json({ results: [] });
+      return;
+    }
+
+    const client = createImapClient(session);
+    const results: Array<{ threadId: string; action: string; ok: boolean; error?: string }> = [];
+
+    try {
+      await client.connect();
+      const mailboxes = await client.list();
+      const trashBox =
+        mailboxes.find((m) => m.specialUse === '\\Trash') ||
+        mailboxes.find((m) => /^(trash|papelera|deleted|deleted items|eliminados)$/i.test(m.name));
+      const junkBox =
+        mailboxes.find((m) => m.specialUse === '\\Junk') ||
+        mailboxes.find((m) => /^(junk|spam|correo no deseado|junk email)$/i.test(m.name));
+
+      const lock = await client.getMailboxLock('INBOX');
+      try {
+        for (const item of actions) {
+          const uidStr = item.threadId.replace(/^imap-/, '');
+          const uid = Number(uidStr);
+          if (!Number.isFinite(uid) || uid <= 0) {
+            results.push({
+              threadId: item.threadId,
+              action: item.action,
+              ok: false,
+              error: 'UID IMAP inválido.',
+            });
+            continue;
+          }
+
+          try {
+            if (item.action === 'LABEL_AND_SUMMARIZE') {
+              await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true });
+              try {
+                await client.messageFlagsAdd(uid, ['IA-Resumidos'], { uid: true });
+              } catch {
+                // Some IMAP servers disallow custom keywords; \Seen is already applied
+              }
+            } else if (item.action === 'TRASH') {
+              if (trashBox) {
+                await client.messageMove(uid, trashBox.path, { uid: true });
+              } else {
+                await client.messageDelete(uid, { uid: true });
+              }
+            } else if (item.action === 'SPAM') {
+              if (junkBox) {
+                await client.messageMove(uid, junkBox.path, { uid: true });
+              } else {
+                await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true });
+              }
+            }
+            results.push({ threadId: item.threadId, action: item.action, ok: true });
+          } catch (actErr: unknown) {
+            const ae = actErr as Error;
+            results.push({
+              threadId: item.threadId,
+              action: item.action,
+              ok: false,
+              error: ae.message || 'Error al actualizar mensaje IMAP.',
+            });
+          }
+        }
+      } finally {
+        lock.release();
+      }
+
+      await client.logout();
+      res.json({ results });
+    } catch (err: unknown) {
+      try {
+        client.close();
+      } catch {
+        // Ignore
+      }
+      res.status(500).json({ error: formatImapErrorMessage(err) });
     }
   });
 

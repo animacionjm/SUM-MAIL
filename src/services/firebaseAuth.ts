@@ -17,9 +17,11 @@ const provider = new GoogleAuthProvider();
 for (const scope of GMAIL_SCOPES) {
   provider.addScope(scope);
 }
+provider.setCustomParameters({ prompt: 'select_account' });
 
 let isSigningIn = false;
-let cachedAccessToken: string | null = null;
+let activeGoogleEmail: string | null = null;
+const googleTokensByEmail = new Map<string, string>();
 
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
@@ -27,14 +29,15 @@ export const initAuth = (
 ) => {
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
+      const emailKey = (user.email || '').toLowerCase();
+      const token = googleTokensByEmail.get(emailKey) || null;
+      if (token) {
+        activeGoogleEmail = emailKey;
+        onAuthSuccess?.(user, token);
       } else if (!isSigningIn) {
-        cachedAccessToken = null;
         onAuthFailure?.(user);
       }
-    } else {
-      cachedAccessToken = null;
+    } else if (!isSigningIn) {
       onAuthFailure?.(null);
     }
   });
@@ -53,20 +56,41 @@ export const googleSignIn = async (): Promise<{
         'No se obtuvo un token de acceso de Google. Verifica los permisos solicitados.'
       );
     }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
+    const emailKey = (result.user.email || '').toLowerCase();
+    if (emailKey) {
+      googleTokensByEmail.set(emailKey, credential.accessToken);
+      activeGoogleEmail = emailKey;
+    }
+    return { user: result.user, accessToken: credential.accessToken };
   } finally {
     isSigningIn = false;
   }
 };
 
-export const getAccessToken = (): string | null => cachedAccessToken;
+export const getAccessToken = (email?: string | null): string | null => {
+  const key = (email || activeGoogleEmail || '').toLowerCase();
+  if (!key) return null;
+  return googleTokensByEmail.get(key) || null;
+};
+
+export const setActiveGoogleEmail = (email: string | null) => {
+  activeGoogleEmail = email ? email.toLowerCase() : null;
+};
+
+export const removeGoogleAccountToken = (email: string) => {
+  const key = email.toLowerCase();
+  googleTokensByEmail.delete(key);
+  if (activeGoogleEmail === key) {
+    activeGoogleEmail = null;
+  }
+};
 
 export const clearAccessToken = () => {
-  cachedAccessToken = null;
+  googleTokensByEmail.clear();
+  activeGoogleEmail = null;
 };
 
 export const logout = async () => {
   await auth.signOut();
-  cachedAccessToken = null;
+  clearAccessToken();
 };

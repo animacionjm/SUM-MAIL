@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUpDown,
   Download,
   ExternalLink,
   Link2,
   Loader2,
   Mail,
+  MailPlus,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -15,25 +17,31 @@ import {
 } from 'lucide-react';
 import {
   BlacklistEntry,
+  DateSortOrder,
   EmailThread,
   LinkInspectionResult,
+  MailProviderType,
   WhitelistEntry,
 } from '../types/mail';
 import {
   estaEnListaBlanca,
   estaEnListaNegra,
   extractDomain,
+  getThreadFilterBucket,
   hasTargetLabel,
   LABEL_NAME,
+  sortByReceivedDate,
 } from '../utils/triageEngine';
 import { extractInspectableUrls } from '../utils/linkSecurity';
 import { inspectEmailLinks } from '../services/gmailClient';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface InboxTriageViewProps {
-  hasGmailToken: boolean;
+  isConnected: boolean;
+  activeProvider?: MailProviderType;
   isLoggingIn: boolean;
   onRequestGoogleSignIn: () => void;
+  onOpenImapModal: () => void;
   threads: EmailThread[];
   pendingRefsCount?: number;
   totalUnreadRemaining: number | null;
@@ -54,12 +62,14 @@ interface InboxTriageViewProps {
   onQuickAddBlacklist: (fromHeader: string) => void;
 }
 
-type ThreadFilter = 'pending' | 'labeled' | 'all';
+type ThreadFilter = 'pending' | 'phishing' | 'spam' | 'relevante' | 'all';
 
 export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
-  hasGmailToken,
+  isConnected,
+  activeProvider = 'gmail',
   isLoggingIn,
   onRequestGoogleSignIn,
+  onOpenImapModal,
   threads,
   pendingRefsCount = 0,
   totalUnreadRemaining,
@@ -79,7 +89,8 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
   onQuickAddWhitelist,
   onQuickAddBlacklist,
 }) => {
-  const [filter, setFilter] = useState<ThreadFilter>('pending');
+  const [filter, setFilter] = useState<ThreadFilter>('all');
+  const [sortOrder, setSortOrder] = useState<DateSortOrder>('newest');
   const [selectedId, setSelectedId] = useState<string | null>(threads[0]?.threadId || null);
   const [inspectedLinksByThread, setInspectedLinksByThread] = useState<
     Record<string, LinkInspectionResult[]>
@@ -87,17 +98,38 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
   const [inspectingThreadId, setInspectingThreadId] = useState<string | null>(null);
   const [inspectErrorByThread, setInspectErrorByThread] = useState<Record<string, string>>({});
 
+  const bucketCounts = useMemo(() => {
+    let pending = 0;
+    let phishing = 0;
+    let spam = 0;
+    let relevante = 0;
+    for (const t of threads) {
+      const bucket = getThreadFilterBucket(t);
+      if (bucket === 'phishing') phishing += 1;
+      else if (bucket === 'spam') spam += 1;
+      else if (bucket === 'relevante') relevante += 1;
+      else pending += 1;
+    }
+    return {
+      pending,
+      phishing,
+      spam,
+      relevante,
+      all: threads.length,
+    };
+  }, [threads]);
+
   const filteredThreads = useMemo(() => {
-    if (filter === 'pending') {
-      return threads.filter((t) => t.status === 'pending');
-    }
-    if (filter === 'labeled') {
-      return threads.filter(
-        (t) => t.status === 'labeled' || hasTargetLabel(t.labels, LABEL_NAME)
-      );
-    }
-    return threads;
-  }, [threads, filter]);
+    const base =
+      filter === 'all'
+        ? threads
+        : threads.filter((t) => {
+            const bucket = getThreadFilterBucket(t);
+            if (filter === 'pending') return bucket === 'pendiente';
+            return bucket === filter;
+          });
+    return sortByReceivedDate(base, sortOrder);
+  }, [threads, filter, sortOrder]);
 
   const activeThread = useMemo(() => {
     return (
@@ -169,9 +201,9 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
     ? hasTargetLabel(activeThread.labels, LABEL_NAME)
     : false;
 
-  if (!hasGmailToken) {
+  if (!isConnected) {
     return (
-      <section aria-label="Conectar Gmail" className="space-y-5">
+      <section aria-label="Conectar cuenta de correo" className="space-y-5">
         {errorMessage && (
           <div
             role="alert"
@@ -197,17 +229,25 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl px-6 py-14 text-center">
           <Mail className="w-10 h-10 text-blue-600 mx-auto mb-4" aria-hidden="true" />
           <h2 className="font-display text-lg font-semibold text-slate-900">
-            Conecta tu bandeja de Gmail
+            Conecta tu bandeja de correo
           </h2>
           <p className="text-sm text-slate-600 mt-1.5 max-w-md mx-auto leading-relaxed">
-            Inicia sesión con tu cuenta de Google para analizar todos tus correos no leídos, detectar phishing automáticamente y generar tu Resumen Diario.
+            Inicia sesión con Google o conecta otra cuenta por IMAP (Outlook, Yahoo, iCloud, Zoho) para filtrar phishing, spam y generar tu Resumen Diario.
           </p>
-          <div className="mt-6 flex justify-center">
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <GoogleSignInButton
               onClick={onRequestGoogleSignIn}
               disabled={isLoggingIn}
               label={isLoggingIn ? 'Conectando...' : 'Conectar con Google'}
             />
+            <button
+              type="button"
+              onClick={onOpenImapModal}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+            >
+              <MailPlus className="w-4 h-4 text-blue-600" aria-hidden="true" />
+              <span>Conectar otro correo (IMAP)</span>
+            </button>
           </div>
         </div>
       </section>
@@ -222,19 +262,21 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
   return (
     <section aria-label="Bandeja y triaje" className="space-y-5">
       {/* Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Filter tabs */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Post-analysis & status filter tabs */}
           <div
-            className="inline-flex items-center p-1 bg-slate-100 rounded-lg"
+            className="inline-flex flex-wrap items-center p-1 bg-slate-100 rounded-lg"
             role="group"
-            aria-label="Filtrar correos"
+            aria-label="Filtrar correos por estado o categoría"
           >
             {(
               [
-                { id: 'pending', label: 'Sin leer pendientes' },
-                { id: 'labeled', label: 'Etiquetados' },
-                { id: 'all', label: 'Todos' },
+                { id: 'pending', label: `Pendientes (${bucketCounts.pending})` },
+                { id: 'phishing', label: `Phishing (${bucketCounts.phishing})` },
+                { id: 'spam', label: `Spam (${bucketCounts.spam})` },
+                { id: 'relevante', label: `Relevantes (${bucketCounts.relevante})` },
+                { id: 'all', label: `Todos (${bucketCounts.all})` },
               ] as const
             ).map((tab) => (
               <button
@@ -251,6 +293,17 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>
+              {sortOrder === 'newest' ? 'Más reciente primero' : 'Más antiguo primero'}
+            </span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -265,11 +318,15 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
               aria-hidden="true"
             />
             <span>
-              {isLoadingThreads ? loadingProgress || 'Cargando...' : 'Actualizar Gmail'}
+              {isLoadingThreads
+                ? loadingProgress || 'Cargando...'
+                : activeProvider === 'imap'
+                ? 'Actualizar correo'
+                : 'Actualizar Gmail'}
             </span>
           </button>
 
-          {pendingRefsCount > 0 && onLoadAllThreads && (
+          {activeProvider === 'gmail' && pendingRefsCount > 0 && onLoadAllThreads && (
             <button
               type="button"
               onClick={onLoadAllThreads}
@@ -335,7 +392,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
             <span className="text-xs text-slate-600 font-mono truncate tabular-nums">
               {totalUnreadRemaining !== null
                 ? `Faltan por resumir sin leer: ${isRemainingEstimate ? '~' : ''}${totalUnreadRemaining}`
-                : `Filtro: is:unread in:inbox -label:${LABEL_NAME}`}
+                : `Filtro: ${LABEL_NAME}`}
             </span>
           </div>
 
@@ -355,7 +412,9 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                 No hay correos en esta vista
               </p>
               <p className="text-sm text-slate-500 mt-1">
-                No se encontraron hilos no leídos pendientes sin la etiqueta IA-Resumidos.
+                {filter === 'pending'
+                  ? `No se encontraron hilos no leídos pendientes sin la etiqueta ${LABEL_NAME}.`
+                  : 'Cambia de pestaña para ver hilos de otra categoría.'}
               </p>
             </div>
           ) : (
@@ -390,18 +449,23 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                         {thread.subject}
                       </p>
                       <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-slate-500">
-                        {thread.status === 'trashed' && (
-                          <span className="text-red-700 font-medium">Movido a Papelera</span>
-                        )}
-                        {thread.status === 'spam' && (
-                          <span className="text-amber-700 font-medium">Movido a Spam</span>
-                        )}
-                        {hasIaLabel && (
+                        {thread.triageCategory === 'PHISHING' || thread.status === 'trashed' ? (
+                          <span className="text-red-700 font-semibold">
+                            {thread.status === 'trashed' ? 'Phishing · Papelera' : 'Phishing detectado'}
+                          </span>
+                        ) : thread.triageCategory === 'PROMOCION' || thread.status === 'spam' ? (
+                          <span className="text-amber-700 font-semibold">
+                            {thread.status === 'spam' ? 'Spam · Promoción' : 'Promoción / Spam'}
+                          </span>
+                        ) : thread.triageCategory === 'IMPORTANTE' ? (
+                          <span className="text-blue-700 font-semibold">Importante</span>
+                        ) : thread.triageCategory === 'INFORMATIVO' ? (
+                          <span className="text-emerald-700 font-medium">Informativo</span>
+                        ) : hasIaLabel ? (
                           <span className="text-emerald-700 font-medium">
                             Etiqueta: {LABEL_NAME}
                           </span>
-                        )}
-                        {!hasIaLabel && thread.status === 'pending' && (
+                        ) : (
                           <span>Sin procesar</span>
                         )}
                         {isBlacklisted && (
@@ -418,7 +482,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                         )}
                       </div>
                       <p className="text-xs text-slate-500 mt-1 truncate">
-                        {thread.snippet}
+                        {thread.triageSummary || thread.snippet}
                       </p>
                     </button>
                   </li>
@@ -446,20 +510,36 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                       <span className="font-medium text-slate-700">De:</span> {activeThread.from}
                     </p>
                     <p className="font-mono text-slate-500">
-                      Hora: {activeThread.receivedAt} · Etiquetas: {activeThread.labels.join(', ')}
+                      Fecha: {activeThread.receivedAt} · Etiquetas: {activeThread.labels.join(', ')}
                     </p>
                   </div>
                 </div>
-                <a
-                  href={activeThread.permalink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="p-2 text-slate-500 hover:text-slate-900 rounded-lg shrink-0"
-                  aria-label="Abrir hilo en Gmail"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                </a>
+                {activeThread.provider !== 'imap' && activeThread.permalink.startsWith('https://') && (
+                  <a
+                    href={activeThread.permalink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-2 text-slate-500 hover:text-slate-900 rounded-lg shrink-0"
+                    aria-label="Abrir hilo en Gmail"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                  </a>
+                )}
               </div>
+
+              {activeThread.triageCategory && (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 text-xs space-y-1">
+                  <p className="font-semibold text-slate-900">
+                    Clasificación: {activeThread.triageCategory}
+                  </p>
+                  {activeThread.triageSummary && (
+                    <p className="text-slate-700">{activeThread.triageSummary}</p>
+                  )}
+                  {activeThread.triageReason && (
+                    <p className="text-slate-500">{activeThread.triageReason}</p>
+                  )}
+                </div>
+              )}
 
               {/* Whitelist / Blacklist / Label indicators */}
               <div className="text-xs flex flex-wrap items-center gap-3 text-slate-600">
