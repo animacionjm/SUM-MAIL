@@ -1,0 +1,645 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Download,
+  ExternalLink,
+  Link2,
+  Loader2,
+  Mail,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  UserPlus,
+} from 'lucide-react';
+import {
+  BlacklistEntry,
+  EmailThread,
+  LinkInspectionResult,
+  WhitelistEntry,
+} from '../types/mail';
+import {
+  estaEnListaBlanca,
+  estaEnListaNegra,
+  extractDomain,
+  hasTargetLabel,
+  LABEL_NAME,
+} from '../utils/triageEngine';
+import { extractInspectableUrls } from '../utils/linkSecurity';
+import { inspectEmailLinks } from '../services/gmailClient';
+import { GoogleSignInButton } from './GoogleSignInButton';
+
+interface InboxTriageViewProps {
+  hasGmailToken: boolean;
+  isLoggingIn: boolean;
+  onRequestGoogleSignIn: () => void;
+  threads: EmailThread[];
+  pendingRefsCount?: number;
+  totalUnreadRemaining: number | null;
+  isRemainingEstimate: boolean;
+  whitelist: WhitelistEntry[];
+  blacklist: BlacklistEntry[];
+  isLoadingThreads: boolean;
+  loadingProgress?: string | null;
+  isAnalyzing: boolean;
+  analysisProgress: string | null;
+  errorMessage: string | null;
+  onDismissError: () => void;
+  onRefreshThreads: () => void;
+  onLoadAllThreads?: () => void;
+  onRunBatchTriage: () => void;
+  onAnalyzeSingleThread: (thread: EmailThread) => void;
+  onQuickAddWhitelist: (fromHeader: string) => void;
+  onQuickAddBlacklist: (fromHeader: string) => void;
+}
+
+type ThreadFilter = 'pending' | 'labeled' | 'all';
+
+export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
+  hasGmailToken,
+  isLoggingIn,
+  onRequestGoogleSignIn,
+  threads,
+  pendingRefsCount = 0,
+  totalUnreadRemaining,
+  isRemainingEstimate,
+  whitelist,
+  blacklist,
+  isLoadingThreads,
+  loadingProgress,
+  isAnalyzing,
+  analysisProgress,
+  errorMessage,
+  onDismissError,
+  onRefreshThreads,
+  onLoadAllThreads,
+  onRunBatchTriage,
+  onAnalyzeSingleThread,
+  onQuickAddWhitelist,
+  onQuickAddBlacklist,
+}) => {
+  const [filter, setFilter] = useState<ThreadFilter>('pending');
+  const [selectedId, setSelectedId] = useState<string | null>(threads[0]?.threadId || null);
+  const [inspectedLinksByThread, setInspectedLinksByThread] = useState<
+    Record<string, LinkInspectionResult[]>
+  >({});
+  const [inspectingThreadId, setInspectingThreadId] = useState<string | null>(null);
+  const [inspectErrorByThread, setInspectErrorByThread] = useState<Record<string, string>>({});
+
+  const filteredThreads = useMemo(() => {
+    if (filter === 'pending') {
+      return threads.filter((t) => t.status === 'pending');
+    }
+    if (filter === 'labeled') {
+      return threads.filter(
+        (t) => t.status === 'labeled' || hasTargetLabel(t.labels, LABEL_NAME)
+      );
+    }
+    return threads;
+  }, [threads, filter]);
+
+  const activeThread = useMemo(() => {
+    return (
+      filteredThreads.find((t) => t.threadId === selectedId) ||
+      filteredThreads[0] ||
+      null
+    );
+  }, [filteredThreads, selectedId]);
+
+  const eligiblePendingCount = useMemo(
+    () =>
+      threads.filter(
+        (t) => t.status === 'pending' && t.isUnread && !hasTargetLabel(t.labels, LABEL_NAME)
+      ).length,
+    [threads]
+  );
+
+  const activeThreadLinks = useMemo(() => {
+    if (!activeThread) return [];
+    if (activeThread.links && activeThread.links.length > 0) {
+      return activeThread.links;
+    }
+    return extractInspectableUrls(activeThread.plainBody, '', 4);
+  }, [activeThread]);
+
+  const activeInspections = activeThread
+    ? inspectedLinksByThread[activeThread.threadId]
+    : undefined;
+  const activeInspectError = activeThread
+    ? inspectErrorByThread[activeThread.threadId]
+    : undefined;
+
+  const handleInspectActiveLinks = async () => {
+    if (!activeThread || activeThreadLinks.length === 0) return;
+    const threadId = activeThread.threadId;
+    setInspectingThreadId(threadId);
+    setInspectErrorByThread((prev) => {
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    try {
+      const results = await inspectEmailLinks(
+        activeThreadLinks.slice(0, 4),
+        extractDomain(activeThread.from)
+      );
+      setInspectedLinksByThread((prev) => ({
+        ...prev,
+        [threadId]: results,
+      }));
+    } catch (err: unknown) {
+      const e = err as Error;
+      setInspectErrorByThread((prev) => ({
+        ...prev,
+        [threadId]: e.message || 'No se pudieron investigar los enlaces de este correo.',
+      }));
+    } finally {
+      setInspectingThreadId(null);
+    }
+  };
+
+  const activeThreadWhitelisted = activeThread
+    ? estaEnListaBlanca(activeThread.from, whitelist)
+    : false;
+  const activeThreadBlacklisted = activeThread
+    ? estaEnListaNegra(activeThread.from, blacklist)
+    : false;
+  const activeThreadLabeled = activeThread
+    ? hasTargetLabel(activeThread.labels, LABEL_NAME)
+    : false;
+
+  if (!hasGmailToken) {
+    return (
+      <section aria-label="Conectar Gmail" className="space-y-5">
+        {errorMessage && (
+          <div
+            role="alert"
+            className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-start justify-between gap-4 text-sm text-red-900"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="font-medium">No se pudo completar la operación</p>
+                <p className="text-red-800 mt-0.5">{errorMessage}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onDismissError}
+              className="text-xs font-medium text-red-700 hover:text-red-900 underline shrink-0 cursor-pointer"
+            >
+              Cerrar
+            </button>
+          </div>
+        )}
+
+        <div className="bg-white border border-slate-200 rounded-xl px-6 py-14 text-center">
+          <Mail className="w-10 h-10 text-blue-600 mx-auto mb-4" aria-hidden="true" />
+          <h2 className="font-display text-lg font-semibold text-slate-900">
+            Conecta tu bandeja de Gmail
+          </h2>
+          <p className="text-sm text-slate-600 mt-1.5 max-w-md mx-auto leading-relaxed">
+            Inicia sesión con tu cuenta de Google para analizar todos tus correos no leídos, detectar phishing automáticamente y generar tu Resumen Diario.
+          </p>
+          <div className="mt-6 flex justify-center">
+            <GoogleSignInButton
+              onClick={onRequestGoogleSignIn}
+              disabled={isLoggingIn}
+              label={isLoggingIn ? 'Conectando...' : 'Conectar con Google'}
+            />
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const totalPendingBacklog =
+    totalUnreadRemaining !== null
+      ? Math.max(eligiblePendingCount + pendingRefsCount, totalUnreadRemaining)
+      : eligiblePendingCount + pendingRefsCount;
+
+  return (
+    <section aria-label="Bandeja y triaje" className="space-y-5">
+      {/* Toolbar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Filter tabs */}
+          <div
+            className="inline-flex items-center p-1 bg-slate-100 rounded-lg"
+            role="group"
+            aria-label="Filtrar correos"
+          >
+            {(
+              [
+                { id: 'pending', label: 'Sin leer pendientes' },
+                { id: 'labeled', label: 'Etiquetados' },
+                { id: 'all', label: 'Todos' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  filter === tab.id
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={onRefreshThreads}
+            disabled={isLoadingThreads || isAnalyzing}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-4 h-4 ${isLoadingThreads ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            <span>
+              {isLoadingThreads ? loadingProgress || 'Cargando...' : 'Actualizar Gmail'}
+            </span>
+          </button>
+
+          {pendingRefsCount > 0 && onLoadAllThreads && (
+            <button
+              type="button"
+              onClick={onLoadAllThreads}
+              disabled={isLoadingThreads || isAnalyzing}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-4 h-4" aria-hidden="true" />
+              <span>Cargar todos ({totalPendingBacklog})</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onRunBatchTriage}
+            disabled={
+              isAnalyzing ||
+              isLoadingThreads ||
+              (eligiblePendingCount === 0 && pendingRefsCount === 0)
+            }
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600"
+          >
+            <Play className="w-4 h-4" aria-hidden="true" />
+            <span>
+              {isAnalyzing
+                ? analysisProgress || 'Analizando...'
+                : `Procesar todos los no leídos (${isRemainingEstimate ? '~' : ''}${totalPendingBacklog})`}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Error banner */}
+      {errorMessage && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-start justify-between gap-4 text-sm text-red-900"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-medium">No se pudo completar la operación</p>
+              <p className="text-red-800 mt-0.5">{errorMessage}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onDismissError}
+            className="text-xs font-medium text-red-700 hover:text-red-900 underline shrink-0 cursor-pointer"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
+
+      {/* Main Split View */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left: High-density thread list */}
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+            <h2 className="font-display text-sm font-semibold text-slate-900 whitespace-nowrap">
+              Hilos en bandeja ({filteredThreads.length})
+            </h2>
+            <span className="text-xs text-slate-600 font-mono truncate tabular-nums">
+              {totalUnreadRemaining !== null
+                ? `Faltan por resumir sin leer: ${isRemainingEstimate ? '~' : ''}${totalUnreadRemaining}`
+                : `Filtro: is:unread in:inbox -label:${LABEL_NAME}`}
+            </span>
+          </div>
+
+          {isLoadingThreads ? (
+            <div className="divide-y divide-slate-200">
+              {[1, 2, 3, 4].map((n) => (
+                <div key={n} className="px-4 py-3.5 animate-pulse space-y-2">
+                  <div className="h-4 bg-slate-200 rounded w-1/3" />
+                  <div className="h-4 bg-slate-100 rounded w-3/4" />
+                </div>
+              ))}
+            </div>
+          ) : filteredThreads.length === 0 ? (
+            <div className="px-6 py-12 text-center">
+              <Mail className="w-8 h-8 text-slate-300 mx-auto mb-3" aria-hidden="true" />
+              <p className="text-sm font-medium text-slate-900">
+                No hay correos en esta vista
+              </p>
+              <p className="text-sm text-slate-500 mt-1">
+                No se encontraron hilos no leídos pendientes sin la etiqueta IA-Resumidos.
+              </p>
+            </div>
+          ) : (
+            <ul
+              className="divide-y divide-slate-200 max-h-[720px] overflow-y-auto"
+              data-testid="thread-list"
+            >
+              {filteredThreads.map((thread) => {
+                const isSelected = activeThread?.threadId === thread.threadId;
+                const isWhitelisted = estaEnListaBlanca(thread.from, whitelist);
+                const isBlacklisted = estaEnListaNegra(thread.from, blacklist);
+                const hasIaLabel = hasTargetLabel(thread.labels, LABEL_NAME);
+
+                return (
+                  <li key={thread.threadId}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedId(thread.threadId)}
+                      className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-blue-600 ${
+                        isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-sm font-semibold text-slate-900 truncate">
+                          {thread.from}
+                        </span>
+                        <span className="text-xs font-mono tabular-nums text-slate-500 shrink-0">
+                          {thread.receivedAt}
+                        </span>
+                      </div>
+                      <p className="text-sm font-medium text-slate-800 mt-0.5 truncate">
+                        {thread.subject}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-slate-500">
+                        {thread.status === 'trashed' && (
+                          <span className="text-red-700 font-medium">Movido a Papelera</span>
+                        )}
+                        {thread.status === 'spam' && (
+                          <span className="text-amber-700 font-medium">Movido a Spam</span>
+                        )}
+                        {hasIaLabel && (
+                          <span className="text-emerald-700 font-medium">
+                            Etiqueta: {LABEL_NAME}
+                          </span>
+                        )}
+                        {!hasIaLabel && thread.status === 'pending' && (
+                          <span>Sin procesar</span>
+                        )}
+                        {isBlacklisted && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-red-700 font-medium">Lista negra</span>
+                          </>
+                        )}
+                        {!isBlacklisted && isWhitelisted && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-blue-700 font-medium">Lista blanca</span>
+                          </>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 mt-1 truncate">
+                        {thread.snippet}
+                      </p>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {/* Right: Inspector Panel */}
+        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5">
+          {!activeThread ? (
+            <div className="py-10 text-center text-sm text-slate-500">
+              Selecciona un hilo de la bandeja para inspeccionar su contenido y analizarlo.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
+                <div className="min-w-0">
+                  <h3 className="font-display text-base font-semibold text-slate-900 leading-snug">
+                    {activeThread.subject}
+                  </h3>
+                  <div className="mt-1.5 text-xs text-slate-600 space-y-1">
+                    <p className="truncate">
+                      <span className="font-medium text-slate-700">De:</span> {activeThread.from}
+                    </p>
+                    <p className="font-mono text-slate-500">
+                      Hora: {activeThread.receivedAt} · Etiquetas: {activeThread.labels.join(', ')}
+                    </p>
+                  </div>
+                </div>
+                <a
+                  href={activeThread.permalink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-2 text-slate-500 hover:text-slate-900 rounded-lg shrink-0"
+                  aria-label="Abrir hilo en Gmail"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                </a>
+              </div>
+
+              {/* Whitelist / Blacklist / Label indicators */}
+              <div className="text-xs flex flex-wrap items-center gap-3 text-slate-600">
+                {activeThreadBlacklisted ? (
+                  <span className="inline-flex items-center gap-1 text-red-700 font-medium">
+                    <ShieldAlert className="w-4 h-4" aria-hidden="true" />
+                    Remitente en lista negra de phishing (irá a Papelera sin gastar IA)
+                  </span>
+                ) : activeThreadWhitelisted ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                    <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                    Remitente en lista blanca (omitirá llamada a Gemini)
+                  </span>
+                ) : (
+                  <span>Remitente externo: se analizará con Gemini</span>
+                )}
+                {activeThreadLabeled && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-slate-700 font-medium">
+                      Ya tiene etiqueta {LABEL_NAME} (se omitirá en lote)
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {/* Plain body excerpt (3000 chars limit) */}
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 max-h-72 overflow-y-auto">
+                <p className="text-xs font-mono text-slate-500 mb-2">
+                  Extracto de texto plano ({activeThread.plainBody.length} / 3000 caracteres)
+                </p>
+                <pre className="text-sm text-slate-800 whitespace-pre-wrap font-sans leading-relaxed">
+                  {activeThread.plainBody}
+                </pre>
+              </div>
+
+              {/* Link destination inspector */}
+              {activeThreadLinks.length > 0 && (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                      <Link2 className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                      <span>Enlaces detectados ({activeThreadLinks.length})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleInspectActiveLinks()}
+                      disabled={inspectingThreadId === activeThread.threadId}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {inspectingThreadId === activeThread.threadId ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          <span>Investigando...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {activeInspections ? 'Volver a investigar' : 'Investigar enlaces'}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {activeInspectError && (
+                    <p className="text-xs text-red-700">{activeInspectError}</p>
+                  )}
+
+                  {activeInspections && activeInspections.length > 0 ? (
+                    <ul className="space-y-2">
+                      {activeInspections.map((link, idx) => (
+                        <li
+                          key={`${link.originalUrl}-${idx}`}
+                          className="text-xs bg-white border border-slate-200 rounded-md p-2.5 space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono text-slate-900 break-all">
+                              {link.originalHost || link.originalUrl} →{' '}
+                              {link.finalHost || 'Destino bloqueado'}
+                            </span>
+                            <span
+                              className={`font-semibold whitespace-nowrap ${
+                                link.verdict === 'coincide_remitente'
+                                  ? 'text-emerald-700'
+                                  : link.verdict === 'sospechoso'
+                                  ? 'text-red-700'
+                                  : link.verdict === 'externo'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              {link.verdict === 'coincide_remitente'
+                                ? 'Coincide con remitente'
+                                : link.verdict === 'sospechoso'
+                                ? 'Destino sospechoso'
+                                : link.verdict === 'externo'
+                                ? 'Dominio externo'
+                                : 'Sin respuesta'}
+                            </span>
+                          </div>
+                          <p className="text-slate-600">
+                            {link.note}
+                            {link.redirectCount > 0 &&
+                              ` (${link.redirectCount} ${
+                                link.redirectCount === 1 ? 'redirección' : 'redirecciones'
+                              })`}
+                            {link.statusCode !== null && ` · HTTP ${link.statusCode}`}
+                          </p>
+                          {link.pageTitle && (
+                            <p className="text-slate-700 truncate">
+                              Página: &ldquo;{link.pageTitle}&rdquo;
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <ul className="space-y-1">
+                      {activeThreadLinks.map((url) => (
+                        <li
+                          key={url}
+                          className="text-xs font-mono text-slate-600 truncate"
+                        >
+                          {url}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {/* Inspector Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {!activeThreadWhitelisted && !activeThreadBlacklisted && (
+                    <button
+                      type="button"
+                      onClick={() => onQuickAddWhitelist(activeThread.from)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Lista blanca</span>
+                    </button>
+                  )}
+                  {!activeThreadBlacklisted && !activeThreadWhitelisted && (
+                    <button
+                      type="button"
+                      onClick={() => onQuickAddBlacklist(activeThread.from)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Bloquear phishing</span>
+                    </button>
+                  )}
+                  {activeThreadWhitelisted && (
+                    <span className="text-xs text-slate-500">En lista blanca</span>
+                  )}
+                  {activeThreadBlacklisted && (
+                    <span className="text-xs text-red-700 font-medium">En lista negra</span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={
+                    isAnalyzing || activeThread.status !== 'pending' || activeThreadLabeled
+                  }
+                  onClick={() => onAnalyzeSingleThread(activeThread)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap ml-auto"
+                >
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Analizar este hilo</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "BuzónIA — Triaje Gmail con Gemini",
+  "description": "Asistente inteligente para analizar correos no leídos de Gmail con Gemini, gestionar lista blanca, etiquetar hilos con IA-Resumidos y generar un resumen diario.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
