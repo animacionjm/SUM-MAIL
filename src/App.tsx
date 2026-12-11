@@ -6,6 +6,7 @@ import {
   DailyDigestReport,
   DailySummaryItem,
   EmailThread,
+  LogRetentionDays,
   MailProviderType,
   ProposedTriageAction,
   WhitelistEntry,
@@ -59,6 +60,11 @@ import {
   readAccountQuickStats,
   saveScopedAccountData,
 } from './utils/accountScope';
+import {
+  DEFAULT_LOG_MAX_ENTRIES,
+  DEFAULT_LOG_RETENTION_DAYS,
+  stampAndPruneLogs,
+} from './utils/logRetention';
 import { NavSection, TopBar } from './components/TopBar';
 import { InboxTriageView } from './components/InboxTriageView';
 import { DailySummaryView } from './components/DailySummaryView';
@@ -103,6 +109,12 @@ export default function App() {
   const [summaries, setSummaries] = useState<DailySummaryItem[]>(initialData.summaries);
   const [logs, setLogs] = useState<ActivityLogEntry[]>(initialData.logs);
   const [digest, setDigest] = useState<DailyDigestReport | null>(initialData.digest);
+  const [logRetentionDays, setLogRetentionDays] = useState<LogRetentionDays>(
+    initialData.logRetentionDays ?? DEFAULT_LOG_RETENTION_DAYS
+  );
+  const [archivedThreatSpamCount, setArchivedThreatSpamCount] = useState<number>(
+    initialData.archivedThreatSpamCount ?? 0
+  );
 
   // Live inbox state for currently active account
   const [threads, setThreads] = useState<EmailThread[]>([]);
@@ -129,8 +141,24 @@ export default function App() {
 
   // Persist scoped domain data whenever active account or domain arrays change
   const storageScopeId = activeAccount ? activeAccount.id : null;
-  const domainStateRef = useRef({ whitelist, blacklist, summaries, logs, digest });
-  domainStateRef.current = { whitelist, blacklist, summaries, logs, digest };
+  const domainStateRef = useRef({
+    whitelist,
+    blacklist,
+    summaries,
+    logs,
+    digest,
+    logRetentionDays,
+    archivedThreatSpamCount,
+  });
+  domainStateRef.current = {
+    whitelist,
+    blacklist,
+    summaries,
+    logs,
+    digest,
+    logRetentionDays,
+    archivedThreatSpamCount,
+  };
 
   useEffect(() => {
     if (loadedScopeRef.current !== storageScopeId) return;
@@ -140,8 +168,19 @@ export default function App() {
       summaries,
       logs,
       digest,
+      logRetentionDays,
+      archivedThreatSpamCount,
     });
-  }, [storageScopeId, whitelist, blacklist, summaries, logs, digest]);
+  }, [
+    storageScopeId,
+    whitelist,
+    blacklist,
+    summaries,
+    logs,
+    digest,
+    logRetentionDays,
+    archivedThreatSpamCount,
+  ]);
 
   // Keep current account's inbox snapshot synced in memory
   useEffect(() => {
@@ -250,6 +289,8 @@ export default function App() {
       setSummaries(fallback.summaries);
       setLogs(fallback.logs);
       setDigest(fallback.digest);
+      setLogRetentionDays(fallback.logRetentionDays ?? DEFAULT_LOG_RETENTION_DAYS);
+      setArchivedThreatSpamCount(fallback.archivedThreatSpamCount ?? 0);
       setThreads([]);
       setPendingUnreadRefs([]);
       setTotalUnreadRemaining(null);
@@ -270,6 +311,8 @@ export default function App() {
     setSummaries(loaded.summaries);
     setLogs(loaded.logs);
     setDigest(loaded.digest);
+    setLogRetentionDays(loaded.logRetentionDays ?? DEFAULT_LOG_RETENTION_DAYS);
+    setArchivedThreatSpamCount(loaded.archivedThreatSpamCount ?? 0);
     setDigestError(null);
     setDeleteError(null);
     setErrorMessage(null);
@@ -508,13 +551,61 @@ export default function App() {
 
   const appendLogs = useCallback((entries: Omit<ActivityLogEntry, 'id'>[]) => {
     if (entries.length === 0) return;
-    setLogs((prev) => [
-      ...entries.map((entry, idx) => ({
-        ...entry,
-        id: `log-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-      })),
-      ...prev,
-    ]);
+    const nowMs = Date.now();
+    const stamped = entries.map((entry, idx) => ({
+      ...entry,
+      createdAt: entry.createdAt ?? nowMs,
+      id: `log-${nowMs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+    }));
+
+    const merged = [...stamped, ...domainStateRef.current.logs];
+    const pruned = stampAndPruneLogs(merged, {
+      retentionDays: domainStateRef.current.logRetentionDays,
+      maxEntries: DEFAULT_LOG_MAX_ENTRIES,
+      nowMs,
+    });
+    setLogs(pruned.keptLogs);
+    if (pruned.prunedThreatSpamCount > 0) {
+      setArchivedThreatSpamCount((prev) => prev + pruned.prunedThreatSpamCount);
+    }
+  }, []);
+
+  // Periodic background cleanup so logs prune automatically even if the tab stays open
+  useEffect(() => {
+    const intervalId = setInterval(() => {
+      const pruned = stampAndPruneLogs(domainStateRef.current.logs, {
+        retentionDays: domainStateRef.current.logRetentionDays,
+        maxEntries: DEFAULT_LOG_MAX_ENTRIES,
+        nowMs: Date.now(),
+      });
+      if (pruned.prunedCount > 0) {
+        setLogs(pruned.keptLogs);
+        if (pruned.prunedThreatSpamCount > 0) {
+          setArchivedThreatSpamCount((prev) => prev + pruned.prunedThreatSpamCount);
+        }
+      }
+    }, 5 * 60 * 1000);
+    return () => clearInterval(intervalId);
+  }, []);
+
+  const handleChangeLogRetention = useCallback((days: LogRetentionDays) => {
+    setLogRetentionDays(days);
+    const pruned = stampAndPruneLogs(domainStateRef.current.logs, {
+      retentionDays: days,
+      maxEntries: DEFAULT_LOG_MAX_ENTRIES,
+      nowMs: Date.now(),
+    });
+    if (pruned.prunedCount > 0 || pruned.didNormalizeTimestamps) {
+      setLogs(pruned.keptLogs);
+    }
+    if (pruned.prunedThreatSpamCount > 0) {
+      setArchivedThreatSpamCount((prev) => prev + pruned.prunedThreatSpamCount);
+    }
+  }, []);
+
+  const handleClearLogs = useCallback(() => {
+    setLogs([]);
+    setArchivedThreatSpamCount(0);
   }, []);
 
   const runAnalysisForThreads = async (
@@ -1069,15 +1160,24 @@ export default function App() {
         const uniqueNewSummaries = newSummaries.filter(
           (s) => !existingThreadIds.has(s.threadId)
         );
+        const nowMs = Date.now();
         const stampedLogs: ActivityLogEntry[] = newLogs.map((entry, idx) => ({
           ...entry,
-          id: `log-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          createdAt: entry.createdAt ?? nowMs,
+          id: `log-${nowMs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         }));
+        const prunedScopedLogs = stampAndPruneLogs([...stampedLogs, ...scoped.logs], {
+          retentionDays: scoped.logRetentionDays ?? DEFAULT_LOG_RETENTION_DAYS,
+          maxEntries: DEFAULT_LOG_MAX_ENTRIES,
+          nowMs,
+        });
         saveScopedAccountData(localStorage, targetAccountId, {
           ...scoped,
           blacklist: updatedBlacklist,
           summaries: [...uniqueNewSummaries, ...scoped.summaries],
-          logs: [...stampedLogs, ...scoped.logs],
+          logs: prunedScopedLogs.keptLogs,
+          archivedThreatSpamCount:
+            (scoped.archivedThreatSpamCount ?? 0) + prunedScopedLogs.prunedThreatSpamCount,
         });
         const cachedSnapshot = inboxCacheRef.current.get(targetAccountId);
         if (cachedSnapshot) {
@@ -1222,14 +1322,23 @@ export default function App() {
           appendLogs(deletionLogs);
         } else {
           const scoped = loadScopedAccountData(localStorage, targetAccountId);
+          const nowMs = Date.now();
           const stampedLogs: ActivityLogEntry[] = deletionLogs.map((entry, idx) => ({
             ...entry,
-            id: `log-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+            createdAt: nowMs,
+            id: `log-${nowMs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
           }));
+          const prunedScopedLogs = stampAndPruneLogs([...stampedLogs, ...scoped.logs], {
+            retentionDays: scoped.logRetentionDays ?? DEFAULT_LOG_RETENTION_DAYS,
+            maxEntries: DEFAULT_LOG_MAX_ENTRIES,
+            nowMs,
+          });
           saveScopedAccountData(localStorage, targetAccountId, {
             ...scoped,
             summaries: scoped.summaries.filter((s) => !deletedThreadIds.has(s.threadId)),
-            logs: [...stampedLogs, ...scoped.logs],
+            logs: prunedScopedLogs.keptLogs,
+            archivedThreatSpamCount:
+              (scoped.archivedThreatSpamCount ?? 0) + prunedScopedLogs.prunedThreatSpamCount,
           });
           if (targetAccountId) {
             const cachedSnapshot = inboxCacheRef.current.get(targetAccountId);
@@ -1309,8 +1418,8 @@ export default function App() {
     [threads]
   );
   const { summarizedCount: kpiSummarized, filteredThreatSpamCount: kpiThreatSpam } = useMemo(
-    () => getAccountMetricsSummary(summaries, logs),
-    [summaries, logs]
+    () => getAccountMetricsSummary(summaries, logs, archivedThreatSpamCount),
+    [summaries, logs, archivedThreatSpamCount]
   );
 
   const accountStatsById = useMemo(() => {
@@ -1493,7 +1602,13 @@ export default function App() {
         )}
 
         {activeSection === 'logs' && (
-          <ActivityLogView logs={logs} onClearLogs={() => setLogs([])} />
+          <ActivityLogView
+            logs={logs}
+            retentionDays={logRetentionDays}
+            maxEntries={DEFAULT_LOG_MAX_ENTRIES}
+            onChangeRetentionDays={handleChangeLogRetention}
+            onClearLogs={handleClearLogs}
+          />
         )}
       </main>
 

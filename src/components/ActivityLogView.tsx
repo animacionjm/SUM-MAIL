@@ -1,9 +1,18 @@
 import React, { useMemo, useState } from 'react';
-import { Terminal, Trash2 } from 'lucide-react';
-import { ActivityLogEntry, LogTag } from '../types/mail';
+import { Clock, Terminal, Trash2 } from 'lucide-react';
+import { ActivityLogEntry, LogRetentionDays, LogTag } from '../types/mail';
+import {
+  DEFAULT_LOG_MAX_ENTRIES,
+  DEFAULT_LOG_RETENTION_DAYS,
+  getRetentionOptionLabel,
+  LOG_RETENTION_OPTIONS,
+} from '../utils/logRetention';
 
 interface ActivityLogViewProps {
   logs: ActivityLogEntry[];
+  retentionDays?: LogRetentionDays;
+  maxEntries?: number;
+  onChangeRetentionDays?: (days: LogRetentionDays) => void;
   onClearLogs: () => void;
 }
 
@@ -20,6 +29,9 @@ const LOG_FILTERS: Array<{ id: 'ALL' | LogTag; label: string }> = [
 
 export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
   logs,
+  retentionDays = DEFAULT_LOG_RETENTION_DAYS,
+  maxEntries = DEFAULT_LOG_MAX_ENTRIES,
+  onChangeRetentionDays,
   onClearLogs,
 }) => {
   const [filter, setFilter] = useState<'ALL' | LogTag>('ALL');
@@ -70,24 +82,54 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
           ))}
         </div>
 
-        {logs.length > 0 && (
-          <button
-            type="button"
-            onClick={onClearLogs}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200/90 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Trash2 className="w-4 h-4 text-slate-500" aria-hidden="true" />
-            <span>Limpiar registro</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5 ml-auto">
+          {onChangeRetentionDays && (
+            <div className="inline-flex items-center gap-2 bg-white border border-slate-200/90 rounded-xl px-3 py-1.5">
+              <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+              <label
+                htmlFor="log-retention-select"
+                className="text-xs font-medium text-slate-600 whitespace-nowrap"
+              >
+                Limpieza automática:
+              </label>
+              <select
+                id="log-retention-select"
+                value={retentionDays}
+                onChange={(e) =>
+                  onChangeRetentionDays(Number(e.target.value) as LogRetentionDays)
+                }
+                className="text-xs font-medium text-slate-900 bg-transparent focus:outline-none cursor-pointer"
+              >
+                {LOG_RETENTION_OPTIONS.map((opt) => (
+                  <option key={opt.days} value={opt.days}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {logs.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearLogs}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200/90 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Trash2 className="w-4 h-4 text-slate-500" aria-hidden="true" />
+              <span>Limpiar registro</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="bg-white border border-slate-200/85 rounded-2xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        <div className="px-6 py-4 border-b border-slate-200/80 bg-slate-50/50 flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-slate-200/80 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-sm font-semibold text-slate-950">
             Registro de ejecución ({filteredLogs.length})
           </h2>
-          <span className="text-xs text-slate-500">Historial cronológico de acciones</span>
+          <span className="text-xs text-slate-500">
+            Limpieza automática: {getRetentionOptionLabel(retentionDays).toLowerCase()} · Máx. {maxEntries} eventos
+          </span>
         </div>
 
         {filteredLogs.length === 0 ? (

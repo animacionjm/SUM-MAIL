@@ -138,9 +138,12 @@ export interface BlacklistEntry {
   hits: number;
 }
 
+export type LogRetentionDays = 1 | 3 | 7 | 30;
+
 export interface ActivityLogEntry {
   id: string;
   timestamp: string;
+  createdAt?: number;
   tag: LogTag;
   from: string;
   subject: string;

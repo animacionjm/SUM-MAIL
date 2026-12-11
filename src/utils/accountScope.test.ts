@@ -125,3 +125,39 @@ test('heals duplicate legacy v1 copy if previously written to a second account v
     { summarizedCount: 0, filteredThreatSpamCount: 0 }
   );
 });
+
+test('loadScopedAccountData automatically prunes expired logs while preserving filteredThreatSpamCount', () => {
+  const storage = createMemoryStorage();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const baseNow = 1_770_000_000_000;
+
+  saveScopedAccountData(storage, 'gmail:auto@gmail.com', {
+    whitelist: [],
+    blacklist: [],
+    summaries: [makeSummary('s1')],
+    logRetentionDays: 3,
+    archivedThreatSpamCount: 0,
+    logs: [
+      { ...makeLog('recent', 'GUARDADO PARA RESUMEN'), createdAt: baseNow - dayMs },
+      { ...makeLog('expired-phish', 'ELIMINADO - PHISHING'), createdAt: baseNow - 5 * dayMs },
+      { ...makeLog('expired-spam', 'SPAM - PROMOCIÓN'), createdAt: baseNow - 6 * dayMs },
+    ],
+    digest: null,
+  });
+
+  const reloaded = loadScopedAccountData(storage, 'gmail:auto@gmail.com', baseNow);
+  assert.deepEqual(
+    reloaded.logs.map((l) => l.id),
+    ['recent']
+  );
+  assert.equal(reloaded.logRetentionDays, 3);
+  assert.equal(reloaded.archivedThreatSpamCount, 2);
+  assert.deepEqual(
+    getAccountMetricsSummary(
+      reloaded.summaries,
+      reloaded.logs,
+      reloaded.archivedThreatSpamCount
+    ),
+    { summarizedCount: 1, filteredThreatSpamCount: 2 }
+  );
+});

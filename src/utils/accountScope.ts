@@ -3,8 +3,16 @@ import type {
   BlacklistEntry,
   DailyDigestReport,
   DailySummaryItem,
+  LogRetentionDays,
   WhitelistEntry,
 } from '../types/mail';
+import {
+  countThreatSpamLogs,
+  DEFAULT_LOG_MAX_ENTRIES,
+  DEFAULT_LOG_RETENTION_DAYS,
+  normalizeLogRetentionDays,
+  stampAndPruneLogs,
+} from './logRetention';
 
 export const LEGACY_STORAGE_KEYS = {
   whitelist: 'sum_mail_whitelist_v1',
@@ -22,6 +30,8 @@ export interface ScopedAccountData {
   summaries: DailySummaryItem[];
   logs: ActivityLogEntry[];
   digest: DailyDigestReport | null;
+  logRetentionDays?: LogRetentionDays;
+  archivedThreatSpamCount?: number;
 }
 
 export interface StorageLike {
@@ -46,17 +56,14 @@ function safeParseJson<T>(raw: string | null, fallback: T): T {
 
 export function getAccountMetricsSummary(
   summaries: DailySummaryItem[],
-  logs: ActivityLogEntry[]
+  logs: ActivityLogEntry[],
+  archivedThreatSpamCount: number = 0
 ): {
   summarizedCount: number;
   filteredThreatSpamCount: number;
 } {
-  const filteredThreatSpamCount = logs.filter(
-    (l) =>
-      l.tag === 'ELIMINADO - PHISHING' ||
-      l.tag === 'LISTA NEGRA' ||
-      l.tag === 'SPAM - PROMOCIÓN'
-  ).length;
+  const filteredThreatSpamCount =
+    countThreatSpamLogs(logs) + Math.max(0, Number(archivedThreatSpamCount) || 0);
 
   return {
     summarizedCount: summaries.length,
@@ -66,7 +73,8 @@ export function getAccountMetricsSummary(
 
 export function loadScopedAccountData(
   storage: StorageLike,
-  scopeId: string | null
+  scopeId: string | null,
+  nowMs: number = Date.now()
 ): ScopedAccountData {
   const prefix = scopePrefix(scopeId);
   const claimedBy = storage.getItem(LEGACY_CLAIM_KEY);
@@ -152,19 +160,57 @@ export function loadScopedAccountData(
     legacySummaries,
     `${prefix}:summaries`
   );
-  const logs = resolveList<ActivityLogEntry>(
+  const rawLogs = resolveList<ActivityLogEntry>(
     rawV2Logs,
     legacyLogs,
     `${prefix}:logs`
   );
   const digest = safeParseJson<DailyDigestReport | null>(rawV2Digest, null);
 
+  const rawRetention = storage.getItem(`${prefix}:logRetentionDays`);
+  const logRetentionDays =
+    rawRetention !== null
+      ? normalizeLogRetentionDays(rawRetention)
+      : DEFAULT_LOG_RETENTION_DAYS;
+
+  const rawArchivedCount = Number(
+    storage.getItem(`${prefix}:archivedThreatSpamCount`) || 0
+  );
+  let archivedThreatSpamCount =
+    Number.isFinite(rawArchivedCount) && rawArchivedCount > 0 ? rawArchivedCount : 0;
+
+  const pruned = stampAndPruneLogs(rawLogs, {
+    retentionDays: logRetentionDays,
+    maxEntries: DEFAULT_LOG_MAX_ENTRIES,
+    nowMs,
+  });
+
+  if (pruned.prunedThreatSpamCount > 0) {
+    archivedThreatSpamCount += pruned.prunedThreatSpamCount;
+  }
+
+  if (pruned.prunedCount > 0 || pruned.didNormalizeTimestamps) {
+    try {
+      storage.setItem(`${prefix}:logs`, JSON.stringify(pruned.keptLogs));
+      if (pruned.prunedThreatSpamCount > 0) {
+        storage.setItem(
+          `${prefix}:archivedThreatSpamCount`,
+          String(archivedThreatSpamCount)
+        );
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
   return {
     whitelist,
     blacklist,
     summaries,
-    logs,
+    logs: pruned.keptLogs,
     digest,
+    logRetentionDays,
+    archivedThreatSpamCount,
   };
 }
 
@@ -179,6 +225,14 @@ export function saveScopedAccountData(
     storage.setItem(`${prefix}:blacklist`, JSON.stringify(data.blacklist));
     storage.setItem(`${prefix}:summaries`, JSON.stringify(data.summaries));
     storage.setItem(`${prefix}:logs`, JSON.stringify(data.logs));
+    storage.setItem(
+      `${prefix}:logRetentionDays`,
+      String(normalizeLogRetentionDays(data.logRetentionDays))
+    );
+    storage.setItem(
+      `${prefix}:archivedThreatSpamCount`,
+      String(Math.max(0, Number(data.archivedThreatSpamCount) || 0))
+    );
     if (data.digest) {
       storage.setItem(`${prefix}:digest`, JSON.stringify(data.digest));
     } else if (storage.removeItem) {
@@ -194,5 +248,9 @@ export function readAccountQuickStats(
   accountId: string
 ): { summarizedCount: number; filteredThreatSpamCount: number } {
   const data = loadScopedAccountData(storage, accountId);
-  return getAccountMetricsSummary(data.summaries, data.logs);
+  return getAccountMetricsSummary(
+    data.summaries,
+    data.logs,
+    data.archivedThreatSpamCount || 0
+  );
 }
