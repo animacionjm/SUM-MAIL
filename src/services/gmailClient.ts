@@ -73,24 +73,55 @@ export function clearGmailCache(): void {
   void clearPersistentThreadCache();
 }
 
-export async function postApiJson<T>(url: string, body: unknown): Promise<T> {
-  for (let attempt = 0; attempt <= MAX_API_PROXY_RETRIES; attempt++) {
-    const response = await fetch(url, {
-      method: 'POST',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify(body),
-    });
+export async function postApiJson<T>(
+  url: string,
+  body: unknown,
+  options?: { timeoutMs?: number; maxRetries?: number }
+): Promise<T> {
+  const timeoutMs = options?.timeoutMs ?? 40000;
+  const maxRetries = options?.maxRetries ?? MAX_API_PROXY_RETRIES;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    let response: Response;
+    let text = '';
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      text = await response.text();
+    } catch (err: unknown) {
+      clearTimeout(timer);
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (attempt < maxRetries) {
+        await pause(1000 * (attempt + 1));
+        continue;
+      }
+      throw new Error(
+        isAbort
+          ? 'El análisis tardó demasiado en responder (tiempo agotado). Intenta de nuevo.'
+          : err instanceof Error
+          ? err.message
+          : 'Error de red al comunicarse con el servidor.'
+      );
+    } finally {
+      clearTimeout(timer);
+    }
 
     const contentType = response.headers.get('content-type') || '';
-    const text = await response.text();
 
     if (
-      attempt < MAX_API_PROXY_RETRIES &&
+      attempt < maxRetries &&
       shouldRetryApiResponse(response.status, text, contentType)
     ) {
       await pause(1200 * (attempt + 1));
@@ -122,7 +153,10 @@ export async function analyzeEmailWithGemini(params: {
   asunto: string;
   cuerpo: string;
 }): Promise<GeminiAnalysisResult> {
-  return postApiJson<GeminiAnalysisResult>('/api/analyze', params);
+  return postApiJson<GeminiAnalysisResult>('/api/analyze', params, {
+    timeoutMs: 30000,
+    maxRetries: 1,
+  });
 }
 
 export async function analyzeEmailBatchWithGemini(
@@ -135,7 +169,7 @@ export async function analyzeEmailBatchWithGemini(
 ): Promise<Array<GeminiAnalysisResult & { threadId: string }>> {
   const data = await postApiJson<{
     results?: Array<GeminiAnalysisResult & { threadId: string }>;
-  }>('/api/analyze-batch', { emails });
+  }>('/api/analyze-batch', { emails }, { timeoutMs: 35000, maxRetries: 1 });
 
   return data.results || [];
 }

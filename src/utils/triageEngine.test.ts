@@ -8,11 +8,13 @@ import {
   formatMexicanDateTime,
   formatSummaryMarkdown,
   getActionFilterBucket,
+  getAnalysisBatchConfig,
   getThreadFilterBucket,
   hasTargetLabel,
   LABEL_NAME,
   registerPhishingBlacklistEntries,
   selectEligibleThreads,
+  selectLoadedThreadsForBatch,
   shouldAutoUncheckPhishing,
   sortByReceivedDate,
   summarizeUnreadBacklog,
@@ -117,6 +119,42 @@ test('hasTargetLabel and selectEligibleThreads respect IA-Resumidos and limit 10
 
   const allSelected = selectEligibleThreads([labeled, read, ...eligible], LABEL_NAME, Infinity);
   assert.equal(allSelected.length, 105);
+});
+
+test('selectLoadedThreadsForBatch returns only loaded pending threads and accurate eligible count', () => {
+  const loaded = [
+    makeThread({ threadId: 't-pending-1', status: 'pending', isUnread: true, labels: ['INBOX', 'UNREAD'] }),
+    makeThread({ threadId: 't-pending-2', status: 'pending', isUnread: true, labels: ['INBOX', 'UNREAD'] }),
+    makeThread({ threadId: 't-already-labeled', status: 'pending', isUnread: true, labels: ['INBOX', 'UNREAD', LABEL_NAME] }),
+    makeThread({ threadId: 't-read', status: 'pending', isUnread: false, labels: ['INBOX'] }),
+    makeThread({ threadId: 't-done', status: 'labeled', isUnread: false, labels: ['INBOX', LABEL_NAME] }),
+    makeThread({ threadId: 't-trashed', status: 'trashed', isUnread: true, labels: ['TRASH'] }),
+  ];
+
+  const batch = selectLoadedThreadsForBatch(loaded, LABEL_NAME);
+  assert.equal(batch.pendingThreads.length, 4);
+  assert.equal(batch.eligibleCount, 2);
+});
+
+test('getAnalysisBatchConfig keeps chunk sizes responsive across small and large batches', () => {
+  assert.deepEqual(getAnalysisBatchConfig(8), {
+    chunkSize: 6,
+    bodyLimit: 1800,
+    concurrency: 2,
+    wavePauseMs: 0,
+  });
+  assert.deepEqual(getAnalysisBatchConfig(30), {
+    chunkSize: 8,
+    bodyLimit: 1200,
+    concurrency: 2,
+    wavePauseMs: 200,
+  });
+  assert.deepEqual(getAnalysisBatchConfig(100), {
+    chunkSize: 10,
+    bodyLimit: 900,
+    concurrency: 2,
+    wavePauseMs: 300,
+  });
 });
 
 test('truncatePlainBody truncates body to 3000 characters', () => {

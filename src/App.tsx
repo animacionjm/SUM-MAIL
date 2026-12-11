@@ -18,10 +18,12 @@ import {
   extractEmailAddress,
   formatMexicanDateTime,
   formatMexicanTime,
+  getAnalysisBatchConfig,
   hasTargetLabel,
   LABEL_NAME,
   registerPhishingBlacklistEntries,
   selectEligibleThreads,
+  selectLoadedThreadsForBatch,
   shouldAutoUncheckPhishing,
   truncatePlainBody,
 } from './utils/triageEngine';
@@ -530,6 +532,7 @@ export default function App() {
     } else if (options?.initialWarning) {
       setErrorMessage(options.initialWarning);
     }
+    setAnalysisProgress('Preparando análisis...');
 
     const pendingLogs: Omit<ActivityLogEntry, 'id'>[] = [];
     const actions: ProposedTriageAction[] = [];
@@ -583,13 +586,11 @@ export default function App() {
         });
         actions.push(buildProposedAction(t, analysis, false, LABEL_NAME));
       } else if (externalThreads.length > 1) {
-        const isLargeRun = externalThreads.length > 60;
-        const BATCH_CHUNK = isLargeRun ? 35 : 15;
-        const BODY_LIMIT = isLargeRun ? 950 : 1800;
-        const CONCURRENT_BATCHES = isLargeRun ? 1 : 2;
+        const { chunkSize, bodyLimit, concurrency, wavePauseMs } =
+          getAnalysisBatchConfig(externalThreads.length);
         const chunks: EmailThread[][] = [];
-        for (let i = 0; i < externalThreads.length; i += BATCH_CHUNK) {
-          chunks.push(externalThreads.slice(i, i + BATCH_CHUNK));
+        for (let i = 0; i < externalThreads.length; i += chunkSize) {
+          chunks.push(externalThreads.slice(i, i + chunkSize));
         }
 
         let processedCount = 0;
@@ -605,24 +606,19 @@ export default function App() {
             threadId: t.threadId,
             remitente: t.from,
             asunto: t.subject,
-            cuerpo: truncatePlainBody(t.plainBody, BODY_LIMIT),
+            cuerpo: truncatePlainBody(t.plainBody, bodyLimit),
           }));
           try {
             return await analyzeEmailBatchWithGemini(payload);
           } catch {
-            await pause(3000);
-            try {
-              return await analyzeEmailBatchWithGemini(payload);
-            } catch {
-              await pause(8000);
-              return analyzeEmailBatchWithGemini(payload);
-            }
+            await pause(1200);
+            return analyzeEmailBatchWithGemini(payload);
           }
         };
 
-        for (let i = 0; i < chunks.length && !stopRemainingWaves; i += CONCURRENT_BATCHES) {
+        for (let i = 0; i < chunks.length && !stopRemainingWaves; i += concurrency) {
           if (activeAccountIdRef.current !== targetAccountId) break;
-          const wave = chunks.slice(i, i + CONCURRENT_BATCHES);
+          const wave = chunks.slice(i, i + concurrency);
           const waveSettled = await Promise.allSettled(
             wave.map(async (chunk) => {
               const batchResults = await analyzeChunkWithRetry(chunk);
@@ -653,8 +649,8 @@ export default function App() {
             }
           }
 
-          if (!stopRemainingWaves && i + CONCURRENT_BATCHES < chunks.length && isLargeRun) {
-            await pause(900);
+          if (!stopRemainingWaves && wavePauseMs > 0 && i + concurrency < chunks.length) {
+            await pause(wavePauseMs);
           }
         }
       }
@@ -784,78 +780,17 @@ export default function App() {
   const handleRunBatchTriage = async () => {
     setErrorMessage(null);
     const targetAccountId = activeAccountIdRef.current;
-    let combinedThreads = threads;
-    let downloadWarning: string | undefined;
+    const { pendingThreads, eligibleCount } = selectLoadedThreadsForBatch(
+      threads,
+      LABEL_NAME
+    );
 
-    if (pendingUnreadRefs.length > 0 && activeAccount?.provider === 'gmail') {
-      const token = getAccessToken(activeAccount.email);
-      if (!token) {
-        setErrorMessage(
-          'Tu sesión de Google expiró. Vuelve a conectar con Google para descargar los correos pendientes.'
-        );
-        return;
-      }
-
-      setIsAnalyzing(true);
-      setAnalysisProgress(
-        `Descargando correos restantes (0/${pendingUnreadRefs.length})...`
-      );
-      try {
-        const extra = await fetchGmailThreadsByRefs(
-          token,
-          pendingUnreadRefs,
-          (loaded, total) => {
-            if (activeAccountIdRef.current === targetAccountId) {
-              setAnalysisProgress(`Descargando correos restantes (${loaded}/${total})...`);
-            }
-          },
-          (statusMsg) => {
-            if (activeAccountIdRef.current === targetAccountId) {
-              setAnalysisProgress(statusMsg);
-            }
-          }
-        );
-        if (activeAccountIdRef.current !== targetAccountId) {
-          setIsAnalyzing(false);
-          setAnalysisProgress(null);
-          return;
-        }
-        downloadWarning = extra.warningMessage;
-        setPendingUnreadRefs(extra.remainingUnfetchedRefs);
-
-        if (extra.threads.length > 0) {
-          const existingIds = new Set(threads.map((t) => t.threadId));
-          const merged = [
-            ...threads,
-            ...extra.threads.filter((t) => !existingIds.has(t.threadId)),
-          ];
-          combinedThreads = merged;
-          setThreads(merged);
-        }
-      } catch (err: unknown) {
-        const e = err as Error;
-        setIsAnalyzing(false);
-        setAnalysisProgress(null);
-        if (activeAccountIdRef.current === targetAccountId) {
-          setErrorMessage(e.message || 'No se pudieron descargar los correos pendientes.');
-        }
-        return;
-      }
-    }
-
-    const pending = combinedThreads.filter((t) => t.status === 'pending');
-    if (pending.length === 0) {
-      setIsAnalyzing(false);
-      setAnalysisProgress(null);
-      if (downloadWarning && activeAccountIdRef.current === targetAccountId) {
-        setErrorMessage(downloadWarning);
-      }
+    if (pendingThreads.length === 0 || eligibleCount === 0) {
+      setErrorMessage('No hay correos cargados pendientes por procesar.');
       return;
     }
 
-    await runAnalysisForThreads(pending, {
-      initialWarning: downloadWarning,
-      skipStartLoading: true,
+    await runAnalysisForThreads(pendingThreads, {
       targetAccountId,
     });
   };

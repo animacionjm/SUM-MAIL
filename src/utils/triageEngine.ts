@@ -279,6 +279,44 @@ export function selectEligibleThreads(
 }
 
 /**
+ * Selects only currently loaded pending threads (ignoring any unfetched remote pages)
+ * and computes how many are eligible for AI/rule triage.
+ */
+export function selectLoadedThreadsForBatch(
+  loadedThreads: EmailThread[],
+  labelName: string = LABEL_NAME
+): {
+  pendingThreads: EmailThread[];
+  eligibleCount: number;
+} {
+  const pendingThreads = loadedThreads.filter((t) => t.status === 'pending');
+  const eligibleCount = selectEligibleThreads(pendingThreads, labelName, Infinity).length;
+  return {
+    pendingThreads,
+    eligibleCount,
+  };
+}
+
+/**
+ * Computes responsive chunk sizing and concurrency so batch analysis updates progress
+ * steadily every few seconds instead of stalling on oversized single requests.
+ */
+export function getAnalysisBatchConfig(totalExternalThreads: number): {
+  chunkSize: number;
+  bodyLimit: number;
+  concurrency: number;
+  wavePauseMs: number;
+} {
+  if (totalExternalThreads <= 12) {
+    return { chunkSize: 6, bodyLimit: 1800, concurrency: 2, wavePauseMs: 0 };
+  }
+  if (totalExternalThreads <= 50) {
+    return { chunkSize: 8, bodyLimit: 1200, concurrency: 2, wavePauseMs: 200 };
+  }
+  return { chunkSize: 10, bodyLimit: 900, concurrency: 2, wavePauseMs: 300 };
+}
+
+/**
  * Maps an analyzed, blacklisted, or whitelisted thread into a proposed action for user confirmation.
  */
 export function buildProposedAction(

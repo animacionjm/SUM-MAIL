@@ -16,6 +16,11 @@ import {
   validateExternalHttpUrl,
   validateImapHostname,
 } from './src/utils/linkSecurity.ts';
+import {
+  computeModelCooldownMs,
+  isTransientModelError,
+  stripMarkdownCodeFence,
+} from './src/utils/apiResponse.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -210,8 +215,46 @@ function formatGeminiError(error: unknown): { status: number; message: string } 
         'La clave de Gemini API no es válida o no tiene permisos. Verifica tu clave en Settings > Secrets.',
     };
   }
+  if (
+    status === 503 ||
+    rawMessage.toLowerCase().includes('high demand') ||
+    rawMessage.toLowerCase().includes('unavailable')
+  ) {
+    return {
+      status: 503,
+      message:
+        'Los servidores de Gemini están experimentando alta demanda temporal. Intenta de nuevo en unos segundos.',
+    };
+  }
+  if (rawMessage.toLowerCase().includes('timeout')) {
+    return {
+      status: 504,
+      message:
+        'El análisis tardó demasiado en responder. Reintenta con los correos pendientes.',
+    };
+  }
 
   return { status, message: rawMessage };
+}
+
+let primaryModelCooldownUntil = 0;
+
+function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timeout waiting for ${label} after ${timeoutMs}ms`));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 async function generateWithFallback(
@@ -220,35 +263,61 @@ async function generateWithFallback(
     contents: string;
     systemInstruction: string;
     responseSchema: Record<string, unknown>;
+    preferLite?: boolean;
   }
 ) {
-  const candidates: Array<{ model: string; thinkingLevel?: ThinkingLevel }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-    { model: 'gemini-3.5-flash-lite' },
-  ];
+  const primaryCandidate = { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW };
+  const liteCandidate = { model: 'gemini-3.5-flash-lite' };
+  const primaryInCooldown = Date.now() < primaryModelCooldownUntil;
+
+  const candidates: Array<{
+    model: string;
+    thinkingLevel?: ThinkingLevel;
+    timeoutMs: number;
+    delayBeforeMs?: number;
+  }> =
+    params.preferLite || primaryInCooldown
+      ? [
+          { ...liteCandidate, timeoutMs: 25_000 },
+          { ...liteCandidate, timeoutMs: 25_000, delayBeforeMs: 1200 },
+          ...(primaryInCooldown ? [] : [{ ...primaryCandidate, timeoutMs: 22_000 }]),
+        ]
+      : [
+          { ...primaryCandidate, timeoutMs: 20_000 },
+          { ...liteCandidate, timeoutMs: 25_000 },
+          { ...liteCandidate, timeoutMs: 25_000, delayBeforeMs: 1200 },
+        ];
 
   let lastError: unknown;
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
+    if (candidate.delayBeforeMs) {
+      await new Promise((r) => setTimeout(r, candidate.delayBeforeMs));
+    }
     try {
-      return await ai.models.generateContent({
-        model: candidate.model,
-        contents: params.contents,
-        config: {
-          ...(candidate.thinkingLevel
-            ? { thinkingConfig: { thinkingLevel: candidate.thinkingLevel } }
-            : {}),
-          systemInstruction: params.systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: params.responseSchema,
-        },
-      });
+      return await runWithTimeout(
+        ai.models.generateContent({
+          model: candidate.model,
+          contents: params.contents,
+          config: {
+            ...(candidate.thinkingLevel
+              ? { thinkingConfig: { thinkingLevel: candidate.thinkingLevel } }
+              : {}),
+            systemInstruction: params.systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: params.responseSchema,
+          },
+        }),
+        candidate.timeoutMs,
+        candidate.model
+      );
     } catch (error: unknown) {
       lastError = error;
-      if (isQuotaError(error) && i < candidates.length - 1) {
-        console.warn(
-          `Quota exhausted on ${candidate.model}, switching to ${candidates[i + 1].model}`
-        );
+      const transient = isQuotaError(error) || isTransientModelError(error);
+      if (transient && candidate.model === primaryCandidate.model) {
+        primaryModelCooldownUntil = Date.now() + computeModelCooldownMs(error);
+      }
+      if (transient && i < candidates.length - 1) {
         continue;
       }
       throw error;
@@ -360,10 +429,8 @@ async function startServer() {
       res.json(normalizeAnalysisItem(parsed, asunto));
     } catch (error: unknown) {
       const formatted = formatGeminiError(error);
-      if (formatted.status === 429) {
-        console.warn('Quota reached in /api/analyze:', formatted.message);
-      } else {
-        console.error('Error in /api/analyze:', error);
+      if (![429, 503, 504].includes(formatted.status)) {
+        console.error('Error in /api/analyze:', formatted.message);
       }
       res.status(formatted.status).json({ error: formatted.message });
     }
@@ -397,6 +464,7 @@ async function startServer() {
       }));
 
       const response = await generateWithFallback(ai, {
+        preferLite: true,
         contents: `Analiza cada correo del siguiente arreglo JSON y devuelve un resultado para cada threadId exacto:\n\n${JSON.stringify(
           serializedBatch
         )}`,
@@ -417,10 +485,7 @@ async function startServer() {
         },
       });
 
-      const rawText = (response.text ?? '')
-        .trim()
-        .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
-        .trim();
+      const rawText = stripMarkdownCodeFence(response.text ?? '');
       if (!rawText) {
         res.status(502).json({
           error: 'Gemini no devolvió contenido estructurado para el lote.',
@@ -428,7 +493,19 @@ async function startServer() {
         return;
       }
 
-      const parsedArray = JSON.parse(rawText) as Array<Record<string, unknown>>;
+      let parsedArray: Array<Record<string, unknown>>;
+      try {
+        const parsed = JSON.parse(rawText) as unknown;
+        if (!Array.isArray(parsed)) {
+          throw new Error('Expected JSON array');
+        }
+        parsedArray = parsed as Array<Record<string, unknown>>;
+      } catch {
+        res.status(502).json({
+          error: 'La respuesta del lote no tuvo el formato JSON esperado. Intenta con menos correos.',
+        });
+        return;
+      }
       const subjectMap = new Map(emails.map((e) => [e.threadId, e.asunto]));
 
       const results = parsedArray.map((item) => {
@@ -442,10 +519,8 @@ async function startServer() {
       res.json({ results });
     } catch (error: unknown) {
       const formatted = formatGeminiError(error);
-      if (formatted.status === 429) {
-        console.warn('Quota reached in /api/analyze-batch:', formatted.message);
-      } else {
-        console.error('Error in /api/analyze-batch:', error);
+      if (![429, 503, 504].includes(formatted.status)) {
+        console.error('Error in /api/analyze-batch:', formatted.message);
       }
       res.status(formatted.status).json({ error: formatted.message });
     }
@@ -540,7 +615,9 @@ async function startServer() {
       res.json({ lines });
     } catch (error: unknown) {
       const formatted = formatGeminiError(error);
-      console.error('Error in /api/daily-digest:', error);
+      if (![429, 503, 504].includes(formatted.status)) {
+        console.error('Error in /api/daily-digest:', formatted.message);
+      }
       res.status(formatted.status).json({ error: formatted.message });
     }
   });

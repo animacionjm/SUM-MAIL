@@ -32,6 +32,7 @@ import {
   getThreadFilterBucket,
   hasTargetLabel,
   LABEL_NAME,
+  selectLoadedThreadsForBatch,
   sortByReceivedDate,
 } from '../utils/triageEngine';
 import { extractInspectableUrls } from '../utils/linkSecurity';
@@ -142,10 +143,7 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
   }, [filteredThreads, selectedId]);
 
   const eligiblePendingCount = useMemo(
-    () =>
-      threads.filter(
-        (t) => t.status === 'pending' && t.isUnread && !hasTargetLabel(t.labels, LABEL_NAME)
-      ).length,
+    () => selectLoadedThreadsForBatch(threads, LABEL_NAME).eligibleCount,
     [threads]
   );
 
@@ -372,22 +370,36 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
           <button
             type="button"
             onClick={onRunBatchTriage}
-            disabled={
-              isAnalyzing ||
-              isLoadingThreads ||
-              (eligiblePendingCount === 0 && pendingRefsCount === 0)
-            }
+            disabled={isAnalyzing || isLoadingThreads || eligiblePendingCount === 0}
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-xl shadow-[0_1px_2px_rgba(37,99,235,0.2)] hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600"
           >
             <Play className="w-4 h-4" aria-hidden="true" />
             <span>
               {isAnalyzing
                 ? analysisProgress || 'Analizando...'
-                : `Procesar todos los no leídos (${isRemainingEstimate ? '~' : ''}${totalPendingBacklog})`}
+                : `Procesar correos cargados (${eligiblePendingCount})`}
             </span>
           </button>
         </div>
       </div>
+
+      {isAnalyzing && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-blue-50/85 border border-blue-200/90 rounded-2xl px-5 py-3 flex items-center justify-between gap-4 text-sm text-blue-950"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" aria-hidden="true" />
+            <span className="font-medium truncate">
+              {analysisProgress || 'Analizando correos con Gemini...'}
+            </span>
+          </div>
+          <span className="text-xs text-blue-700 font-medium shrink-0">
+            En curso
+          </span>
+        </div>
+      )}
 
       {/* Error banner */}
       {errorMessage && (
