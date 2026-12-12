@@ -116,7 +116,12 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
     setPendingDelete(null);
   };
 
-  const mailboxLabel = activeProvider === 'imap' ? 'tu bandeja IMAP' : 'Gmail';
+  const mailboxLabel =
+    activeProvider === 'imap'
+      ? 'tu bandeja IMAP'
+      : activeProvider === 'microsoft'
+      ? 'Outlook'
+      : 'Gmail';
 
   return (
     <section aria-label="Resumen Diario" className="space-y-5">

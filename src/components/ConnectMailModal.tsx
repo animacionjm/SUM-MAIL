@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Eye,
   EyeOff,
   Loader2,
@@ -23,6 +24,9 @@ import {
 interface ConnectMailModalProps {
   isOpen: boolean;
   isConnecting: boolean;
+  isConnectingMicrosoft?: boolean;
+  microsoftConfigured?: boolean;
+  microsoftRedirectUri?: string;
   errorMessage: string | null;
   onClearError?: () => void;
   onConnectImap: (params: {
@@ -34,6 +38,7 @@ interface ConnectMailModalProps {
     secure: boolean;
     label: string;
   }) => Promise<boolean | void>;
+  onConnectMicrosoft?: () => void;
   onConnectGoogleInstead: () => void;
   onClose: () => void;
 }
@@ -41,9 +46,13 @@ interface ConnectMailModalProps {
 export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
   isOpen,
   isConnecting,
+  isConnectingMicrosoft = false,
+  microsoftConfigured = false,
+  microsoftRedirectUri = '',
   errorMessage,
   onClearError,
   onConnectImap,
+  onConnectMicrosoft,
   onConnectGoogleInstead,
   onClose,
 }) => {
@@ -57,6 +66,21 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
   const [hostEditedManually, setHostEditedManually] = useState(false);
   const [port, setPort] = useState<number>(993);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [copiedUri, setCopiedUri] = useState(false);
+
+  const effectiveRedirectUri =
+    microsoftRedirectUri ||
+    (typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : '/auth/callback');
+
+  const handleCopyRedirectUri = async () => {
+    try {
+      await navigator.clipboard.writeText(effectiveRedirectUri);
+      setCopiedUri(true);
+      setTimeout(() => setCopiedUri(false), 2000);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
 
   useEffect(() => {
     if (!isOpen) {
@@ -193,7 +217,7 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
               Conectar otro correo (IMAP)
             </h2>
             <p className="text-sm text-slate-600 mt-0.5">
-              Conecta cuentas de Yahoo, iCloud, Zoho, Hostinger, Fastmail, GMX o tu propio dominio.
+              Conecta Outlook, Hotmail, Yahoo, iCloud, Zoho, Hostinger, Fastmail, GMX o cualquier servidor IMAP.
             </p>
           </div>
           <button
@@ -234,21 +258,74 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
             {microsoftOAuthBlocked ? (
               <div
                 role="status"
-                className="text-xs text-amber-950 bg-amber-50 border border-amber-300/80 rounded-xl px-3.5 py-2.5 flex items-start gap-2.5 leading-relaxed"
+                className="text-xs text-slate-800 bg-blue-50/75 border border-blue-200 rounded-xl px-4 py-3 space-y-2.5 leading-relaxed"
               >
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="space-y-1">
-                  <p className="font-semibold">Outlook / Hotmail requiere inicio de sesión OAuth2</p>
-                  <p>
-                    {currentPreset.oauthOnlyNotice ||
-                      'Microsoft desactivó permanentemente el inicio de sesión IMAP con contraseña (y contraseñas de aplicación) en sus servidores.'}
-                  </p>
-                  <p className="text-amber-900/90">
-                    Si tu correo usa un servidor corporativo IMAP propio (no{' '}
-                    <span className="font-mono">outlook.office365.com</span>), cambia el campo{' '}
-                    <strong>Servidor IMAP</strong> de abajo por el host de tu empresa.
-                  </p>
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div>
+                    <p className="font-semibold text-slate-950">
+                      Inicio de sesión oficial de Microsoft (Outlook / Hotmail / Live)
+                    </p>
+                    <p className="text-slate-600 mt-0.5">
+                      Microsoft solo permite acceso mediante OAuth2 seguro (sin contraseña IMAP).
+                    </p>
+                  </div>
+                  {onConnectMicrosoft && (
+                    <button
+                      type="button"
+                      onClick={onConnectMicrosoft}
+                      disabled={isConnectingMicrosoft || !microsoftConfigured}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-xl hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {isConnectingMicrosoft ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          <span>Autorizando...</span>
+                        </>
+                      ) : (
+                        <span>Conectar con Microsoft</span>
+                      )}
+                    </button>
+                  )}
                 </div>
+
+                {!microsoftConfigured && (
+                  <div className="bg-white/90 border border-blue-200/80 rounded-lg p-2.5 space-y-1.5 text-[11px] text-slate-700">
+                    <p>
+                      Para activar Outlook / Hotmail, agrega{' '}
+                      <span className="font-mono font-semibold text-slate-900">MICROSOFT_CLIENT_ID</span> y{' '}
+                      <span className="font-mono font-semibold text-slate-900">MICROSOFT_CLIENT_SECRET</span>{' '}
+                      en <strong>Settings → Secrets</strong> y registra esta URI de redirección en Microsoft Entra:
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <code className="flex-1 bg-slate-100 text-slate-900 px-2 py-1 rounded font-mono text-[11px] truncate">
+                        {effectiveRedirectUri}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyRedirectUri()}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 cursor-pointer shrink-0"
+                      >
+                        {copiedUri ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                            <span>Copiada</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" aria-hidden="true" />
+                            <span>Copiar</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-slate-500">
+                  Si tu correo usa un servidor corporativo IMAP propio (distinto a{' '}
+                  <span className="font-mono">outlook.office365.com</span>), escríbelo abajo en{' '}
+                  <strong>Servidor IMAP</strong>.
+                </p>
               </div>
             ) : (
               <p className="text-xs text-slate-600 bg-slate-50/90 border border-slate-200/80 rounded-xl px-3.5 py-2.5 flex items-start gap-2 leading-relaxed">
@@ -326,7 +403,7 @@ export const ConnectMailModal: React.FC<ConnectMailModalProps> = ({
                 </button>
               </div>
               <p className="text-[11px] text-slate-500 mt-1">
-                Tu contraseña no se guarda en el navegador ni en disco; se mantiene cifrada en tránsito y solo durante tu sesión activa.
+                Tu contraseña nunca se guarda en el navegador ni en disco; tu sesión se recuerda de forma segura durante 7 días.
               </p>
             </div>
 

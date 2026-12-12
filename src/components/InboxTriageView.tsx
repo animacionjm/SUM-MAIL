@@ -351,11 +351,13 @@ export const InboxTriageView: React.FC<InboxTriageViewProps> = ({
                 ? loadingProgress || 'Cargando...'
                 : activeProvider === 'imap'
                 ? 'Actualizar correo'
+                : activeProvider === 'microsoft'
+                ? 'Actualizar Outlook'
                 : 'Actualizar Gmail'}
             </span>
           </button>
 
-          {activeProvider === 'gmail' && pendingRefsCount > 0 && onLoadAllThreads && (
+          {pendingRefsCount > 0 && onLoadAllThreads && (
             <button
               type="button"
               onClick={onLoadAllThreads}

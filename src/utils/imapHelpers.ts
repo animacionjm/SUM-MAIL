@@ -238,6 +238,22 @@ export function inferImapProviderFromEmail(email: string): InferredImapProvider 
     return { presetId: 'gmx', host: 'imap.mail.com', port: 993 };
   }
 
+  if (domain === 'yandex.com' || domain === 'yandex.ru' || domain === 'ya.ru') {
+    return { presetId: 'custom', host: 'imap.yandex.com', port: 993 };
+  }
+
+  if (domain === 'ionos.com' || domain === 'ionos.mx' || domain === 'ionos.es') {
+    return { presetId: 'custom', host: `imap.${domain}`, port: 993 };
+  }
+
+  if (domain === 'privateemail.com') {
+    return { presetId: 'custom', host: 'mail.privateemail.com', port: 993 };
+  }
+
+  if (domain === 'titan.email') {
+    return { presetId: 'custom', host: 'imap.titan.email', port: 993 };
+  }
+
   return null;
 }
 

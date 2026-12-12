@@ -55,6 +55,14 @@ import {
   fetchImapUnreadThreads,
 } from './services/imapClient';
 import {
+  disconnectMicrosoftAccount,
+  executeMicrosoftActions,
+  fetchMicrosoftAuthUrl,
+  fetchMicrosoftOAuthStatus,
+  fetchMicrosoftUnreadThreads,
+  fetchSavedServerSessions,
+} from './services/mailSessionClient';
+import {
   getAccountMetricsSummary,
   loadScopedAccountData,
   readAccountQuickStats,
@@ -65,6 +73,12 @@ import {
   DEFAULT_LOG_RETENTION_DAYS,
   stampAndPruneLogs,
 } from './utils/logRetention';
+import {
+  getProviderShortLabel,
+  loadSessionPrefs,
+  mergeRestoredAccounts,
+  saveSessionPrefs,
+} from './utils/sessionPrefs';
 import { NavSection, TopBar } from './components/TopBar';
 import { InboxTriageView } from './components/InboxTriageView';
 import { DailySummaryView } from './components/DailySummaryView';
@@ -82,28 +96,66 @@ interface AccountInboxSnapshot {
 }
 
 export default function App() {
-  const [activeSection, setActiveSection] = useState<NavSection>('inbox');
+  const initialSessionPrefs = useMemo(() => loadSessionPrefs(localStorage), []);
+  const initialRememberedGmail = useMemo<ConnectedAccount[]>(
+    () =>
+      initialSessionPrefs.rememberedGmailAccounts.map((acc) => ({
+        id: acc.id,
+        provider: 'gmail' as const,
+        email: acc.email,
+        label: acc.label,
+        connectedAt: acc.connectedAt,
+      })),
+    [initialSessionPrefs]
+  );
+  const initialActiveGmailId = useMemo(
+    () =>
+      initialSessionPrefs.activeAccountId &&
+      initialRememberedGmail.some((a) => a.id === initialSessionPrefs.activeAccountId)
+        ? initialSessionPrefs.activeAccountId
+        : null,
+    [initialSessionPrefs, initialRememberedGmail]
+  );
 
-  // Connected accounts state (Gmail + IMAP)
-  const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
-  const [activeAccountId, setActiveAccountId] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<NavSection>(
+    initialSessionPrefs.activeSection
+  );
+
+  // Connected accounts state (Gmail + Microsoft OAuth + IMAP)
+  const [accounts, setAccounts] = useState<ConnectedAccount[]>(initialRememberedGmail);
+  const [activeAccountId, setActiveAccountId] = useState<string | null>(initialActiveGmailId);
   const activeAccount = useMemo(
     () => accounts.find((a) => a.id === activeAccountId) || null,
     [accounts, activeAccountId]
   );
 
   // Refs to prevent stale async completions or cross-account storage writes
-  const activeAccountIdRef = useRef<string | null>(null);
-  const loadedScopeRef = useRef<string | null>(null);
+  const activeAccountIdRef = useRef<string | null>(initialActiveGmailId);
+  const accountsRef = useRef<ConnectedAccount[]>(initialRememberedGmail);
+  accountsRef.current = accounts;
+  const loadedScopeRef = useRef<string | null>(initialActiveGmailId);
+  const preferredAccountIdRef = useRef<string | null>(initialSessionPrefs.activeAccountId);
+  const didRestoreServerSessionsRef = useRef(false);
   const inboxCacheRef = useRef<Map<string, AccountInboxSnapshot>>(new Map());
+  const microsoftNextLinkRef = useRef<Map<string, string | null>>(new Map());
+  const oauthPopupRef = useRef<Window | null>(null);
+  const oauthPollTimerRef = useRef<number | null>(null);
 
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isImapModalOpen, setIsImapModalOpen] = useState(false);
   const [isConnectingImap, setIsConnectingImap] = useState(false);
+  const [isConnectingMicrosoft, setIsConnectingMicrosoft] = useState(false);
+  const [microsoftOAuthConfigured, setMicrosoftOAuthConfigured] = useState(false);
+  const [microsoftRedirectUri, setMicrosoftRedirectUri] = useState(
+    () => `${window.location.origin}/auth/callback`
+  );
   const [imapError, setImapError] = useState<string | null>(null);
 
   // Per-account scoped domain state
-  const initialData = useMemo(() => loadScopedAccountData(localStorage, null), []);
+  const initialData = useMemo(
+    () => loadScopedAccountData(localStorage, initialActiveGmailId),
+    [initialActiveGmailId]
+  );
   const [whitelist, setWhitelist] = useState<WhitelistEntry[]>(initialData.whitelist);
   const [blacklist, setBlacklist] = useState<BlacklistEntry[]>(initialData.blacklist);
   const [summaries, setSummaries] = useState<DailySummaryItem[]>(initialData.summaries);
@@ -278,6 +330,41 @@ export default function App() {
     }
   }, []);
 
+  const loadLiveMicrosoftThreads = useCallback(async (accountId: string) => {
+    setIsLoadingThreads(true);
+    setLoadingProgress('Conectando con Outlook...');
+    setErrorMessage(null);
+    try {
+      const data = await fetchMicrosoftUnreadThreads(accountId);
+      microsoftNextLinkRef.current.set(accountId, data.nextLink);
+      const remainingRefs = data.nextLink
+        ? [{ id: data.nextLink, threadId: 'ms-next' }]
+        : [];
+      inboxCacheRef.current.set(accountId, {
+        threads: data.threads,
+        pendingRefs: remainingRefs,
+        totalRemaining: data.totalRemainingCount,
+        isEstimate: Boolean(data.nextLink),
+      });
+      if (activeAccountIdRef.current === accountId) {
+        setThreads(data.threads);
+        setPendingUnreadRefs(remainingRefs);
+        setTotalUnreadRemaining(data.totalRemainingCount);
+        setIsRemainingEstimate(Boolean(data.nextLink));
+      }
+    } catch (err: unknown) {
+      const e = err as Error;
+      if (activeAccountIdRef.current === accountId) {
+        setErrorMessage(e.message || 'No se pudieron cargar los correos de Outlook.');
+      }
+    } finally {
+      if (activeAccountIdRef.current === accountId) {
+        setIsLoadingThreads(false);
+        setLoadingProgress(null);
+      }
+    }
+  }, []);
+
   const activateAccountScope = useCallback((account: ConnectedAccount | null) => {
     // Synchronously flush current account domain state before switching scope
     saveScopedAccountData(localStorage, loadedScopeRef.current, domainStateRef.current);
@@ -340,6 +427,45 @@ export default function App() {
   const handleLoadAllUnreadThreads = useCallback(async () => {
     if (pendingUnreadRefs.length === 0 || !activeAccount) return;
     const targetAccountId = activeAccount.id;
+
+    if (activeAccount.provider === 'microsoft') {
+      const nextLink = microsoftNextLinkRef.current.get(targetAccountId);
+      if (!nextLink) {
+        setPendingUnreadRefs([]);
+        return;
+      }
+      setIsLoadingThreads(true);
+      setLoadingProgress('Cargando más correos de Outlook...');
+      setErrorMessage(null);
+      try {
+        const extra = await fetchMicrosoftUnreadThreads(targetAccountId, nextLink);
+        microsoftNextLinkRef.current.set(targetAccountId, extra.nextLink);
+        const restRefs = extra.nextLink ? [{ id: extra.nextLink, threadId: 'ms-next' }] : [];
+        if (activeAccountIdRef.current === targetAccountId) {
+          setPendingUnreadRefs(restRefs);
+          if (extra.threads.length > 0) {
+            setThreads((prev) => {
+              const existingIds = new Set(prev.map((t) => t.threadId));
+              return [
+                ...prev,
+                ...extra.threads.filter((t) => !existingIds.has(t.threadId)),
+              ];
+            });
+          }
+        }
+      } catch (err: unknown) {
+        const e = err as Error;
+        if (activeAccountIdRef.current === targetAccountId) {
+          setErrorMessage(e.message || 'No se pudieron cargar más correos de Outlook.');
+        }
+      } finally {
+        if (activeAccountIdRef.current === targetAccountId) {
+          setIsLoadingThreads(false);
+          setLoadingProgress(null);
+        }
+      }
+      return;
+    }
 
     if (activeAccount.provider === 'imap') {
       if (!activeAccount.imapSessionId) {
@@ -476,6 +602,149 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
+  // Persist active section/tab, active account ID, and non-sensitive Gmail profile metadata
+  useEffect(() => {
+    const rememberedGmailAccounts = accounts
+      .filter((a) => a.provider === 'gmail')
+      .map((a) => ({
+        id: a.id,
+        email: a.email,
+        label: a.label,
+        connectedAt: a.connectedAt,
+      }));
+    const idToSave =
+      didRestoreServerSessionsRef.current
+        ? activeAccountId
+        : activeAccountId || preferredAccountIdRef.current;
+    saveSessionPrefs(localStorage, {
+      activeSection,
+      activeAccountId: idToSave,
+      rememberedGmailAccounts,
+    });
+  }, [activeSection, activeAccountId, accounts]);
+
+  const syncServerSessions = useCallback(
+    async (preferNewestMicrosoft: boolean = false) => {
+      try {
+        const serverAccounts = await fetchSavedServerSessions();
+        didRestoreServerSessionsRef.current = true;
+
+        const merged = mergeRestoredAccounts(accountsRef.current, serverAccounts);
+        let chosenAccount: ConnectedAccount | null = null;
+        if (preferNewestMicrosoft) {
+          const msAccounts = serverAccounts.filter((a) => a.provider === 'microsoft');
+          if (msAccounts.length > 0) {
+            msAccounts.sort((a, b) => b.connectedAt.localeCompare(a.connectedAt));
+            chosenAccount = msAccounts[0];
+          }
+        } else if (!activeAccountIdRef.current) {
+          const preferredId = preferredAccountIdRef.current;
+          chosenAccount =
+            (preferredId && merged.find((a) => a.id === preferredId)) ||
+            serverAccounts[0] ||
+            merged[0] ||
+            null;
+        }
+
+        setAccounts(merged);
+
+        if (chosenAccount) {
+          activateAccountScope(chosenAccount);
+          if (chosenAccount.provider === 'microsoft') {
+            void loadLiveMicrosoftThreads(chosenAccount.id);
+          } else if (chosenAccount.provider === 'imap' && chosenAccount.imapSessionId) {
+            void loadLiveImapThreads(chosenAccount.imapSessionId, chosenAccount.id);
+          }
+        }
+      } catch {
+        didRestoreServerSessionsRef.current = true;
+      }
+    },
+    [activateAccountScope, loadLiveImapThreads, loadLiveMicrosoftThreads]
+  );
+
+  // Restore saved 7-day server sessions (Microsoft OAuth + IMAP) and load Microsoft OAuth status
+  useEffect(() => {
+    void syncServerSessions(false);
+    void fetchMicrosoftOAuthStatus().then((status) => {
+      setMicrosoftOAuthConfigured(status.configured);
+      setMicrosoftRedirectUri(status.redirectUri);
+    });
+  }, [syncServerSessions]);
+
+  // Listen for same-origin postMessage from Microsoft OAuth popup
+  useEffect(() => {
+    const clearPoll = () => {
+      if (oauthPollTimerRef.current !== null) {
+        window.clearInterval(oauthPollTimerRef.current);
+        oauthPollTimerRef.current = null;
+      }
+    };
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (oauthPopupRef.current && event.source !== oauthPopupRef.current) return;
+      const data = event.data as { type?: string; error?: string } | null;
+      if (!data || typeof data.type !== 'string') return;
+      if (data.type === 'OAUTH_AUTH_SUCCESS') {
+        clearPoll();
+        oauthPopupRef.current = null;
+        setIsConnectingMicrosoft(false);
+        setImapError(null);
+        setIsImapModalOpen(false);
+        void syncServerSessions(true);
+      } else if (data.type === 'OAUTH_AUTH_ERROR') {
+        clearPoll();
+        oauthPopupRef.current = null;
+        setIsConnectingMicrosoft(false);
+        setImapError(data.error || 'No se pudo completar la conexión con Microsoft.');
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => {
+      clearPoll();
+      window.removeEventListener('message', handleMessage);
+    };
+  }, [syncServerSessions]);
+
+  const handleConnectMicrosoft = async () => {
+    setIsConnectingMicrosoft(true);
+    setImapError(null);
+    try {
+      const authUrl = await fetchMicrosoftAuthUrl();
+      const popup = window.open(
+        authUrl,
+        'sum_mail_microsoft_oauth',
+        'width=560,height=680,scrollbars=yes,resizable=yes'
+      );
+      if (!popup) {
+        setIsConnectingMicrosoft(false);
+        setImapError(
+          'Tu navegador bloqueó la ventana emergente de Microsoft. Permite las ventanas emergentes e intenta de nuevo.'
+        );
+        return;
+      }
+      oauthPopupRef.current = popup;
+      if (oauthPollTimerRef.current !== null) {
+        window.clearInterval(oauthPollTimerRef.current);
+      }
+      oauthPollTimerRef.current = window.setInterval(() => {
+        if (!oauthPopupRef.current || oauthPopupRef.current.closed) {
+          if (oauthPollTimerRef.current !== null) {
+            window.clearInterval(oauthPollTimerRef.current);
+            oauthPollTimerRef.current = null;
+          }
+          oauthPopupRef.current = null;
+          setIsConnectingMicrosoft(false);
+          void syncServerSessions(true);
+        }
+      }, 500);
+    } catch (err: unknown) {
+      const e = err as Error;
+      setIsConnectingMicrosoft(false);
+      setImapError(e.message || 'No se pudo iniciar la conexión con Microsoft.');
+    }
+  };
+
   const handleAddGoogleAccount = async () => {
     setIsLoggingIn(true);
     setErrorMessage(null);
@@ -526,6 +795,7 @@ export default function App() {
         host: params.host,
         port: params.port,
         secure: params.secure,
+        label: params.label,
       });
       const emailLower = connected.email.toLowerCase();
       const accountId = `imap:${emailLower}`;
@@ -575,6 +845,8 @@ export default function App() {
             `La sesión temporal de ${target.email} venció. Haz clic en "Agregar otra cuenta Google" para renovarla.`
           );
         }
+      } else if (target.provider === 'microsoft') {
+        void loadLiveMicrosoftThreads(target.id);
       } else if (target.provider === 'imap' && target.imapSessionId) {
         void loadLiveImapThreads(target.imapSessionId, target.id);
       }
@@ -587,6 +859,9 @@ export default function App() {
 
     if (target.provider === 'imap' && target.imapSessionId) {
       await disconnectImapAccount(target.imapSessionId);
+    } else if (target.provider === 'microsoft') {
+      await disconnectMicrosoftAccount(target.id);
+      microsoftNextLinkRef.current.delete(accountId);
     } else if (target.provider === 'gmail') {
       removeGoogleAccountToken(target.email);
     }
@@ -1064,6 +1339,8 @@ export default function App() {
             setExecutionProgress(`Aplicando ${done}/${total}...`);
           }
         });
+      } else if (targetAccount.provider === 'microsoft') {
+        apiRes = await executeMicrosoftActions(targetAccount.id, actionPayload);
       } else {
         if (!targetAccount.imapSessionId) {
           throw new Error('La sesión IMAP expiró. Vuelve a conectar la cuenta.');
@@ -1334,6 +1611,17 @@ export default function App() {
               } fallaron: ${firstFail.error || 'Error de Gmail'}.`
             );
           }
+        } else if (targetAccount.provider === 'microsoft') {
+          const res = await executeMicrosoftActions(targetAccount.id, mailboxActions);
+          for (const r of res.results) {
+            if (r.ok) deletedThreadIds.add(r.threadId);
+          }
+          const firstFail = res.results.find((r) => !r.ok);
+          if (firstFail && deletedThreadIds.size === 0) {
+            throw new Error(
+              firstFail.error || 'No se pudieron mover los correos a la Papelera de Outlook.'
+            );
+          }
         } else if (targetAccount.provider === 'imap' && targetAccount.imapSessionId) {
           const res = await executeImapActions(targetAccount.imapSessionId, mailboxActions);
           for (const r of res.results) {
@@ -1362,7 +1650,7 @@ export default function App() {
             from: item.remitente,
             subject: item.asunto,
             detail: targetAccount
-              ? `Movido a Papelera en ${targetAccount.provider === 'gmail' ? 'Gmail' : 'IMAP'} desde Resumen Diario.`
+              ? `Movido a Papelera en ${getProviderShortLabel(targetAccount.provider)} desde Resumen Diario.`
               : 'Eliminado del Resumen Diario local.',
           }));
 
@@ -1537,7 +1825,7 @@ export default function App() {
           </div>
           <p className="text-xs text-slate-500 font-mono tabular-nums">
             {activeAccount
-              ? `${activeAccount.provider === 'gmail' ? 'Gmail' : 'IMAP'}: ${activeAccount.email}`
+              ? `${getProviderShortLabel(activeAccount.provider)}: ${activeAccount.email}`
               : 'Cuenta: Sin conectar'}{' '}
             <span aria-hidden="true">·</span> Etiqueta: {LABEL_NAME}
           </p>
@@ -1613,6 +1901,9 @@ export default function App() {
               if (activeAccount.provider === 'gmail') {
                 const token = getAccessToken(activeAccount.email);
                 if (token) void loadLiveGmailThreads(token, activeAccount.id);
+                else void handleAddGoogleAccount();
+              } else if (activeAccount.provider === 'microsoft') {
+                void loadLiveMicrosoftThreads(activeAccount.id);
               } else if (activeAccount.imapSessionId) {
                 void loadLiveImapThreads(activeAccount.imapSessionId, activeAccount.id);
               }
@@ -1688,9 +1979,13 @@ export default function App() {
       <ConnectMailModal
         isOpen={isImapModalOpen}
         isConnecting={isConnectingImap}
+        isConnectingMicrosoft={isConnectingMicrosoft}
+        microsoftConfigured={microsoftOAuthConfigured}
+        microsoftRedirectUri={microsoftRedirectUri}
         errorMessage={imapError}
         onClearError={() => setImapError(null)}
         onConnectImap={handleConnectImap}
+        onConnectMicrosoft={() => void handleConnectMicrosoft()}
         onConnectGoogleInstead={() => void handleAddGoogleAccount()}
         onClose={() => setIsImapModalOpen(false)}
       />

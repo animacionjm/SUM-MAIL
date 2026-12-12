@@ -142,7 +142,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                 className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer max-w-[240px]"
               >
                 <span className="text-[11px] font-semibold uppercase tracking-wide text-blue-700 shrink-0">
-                  {activeAccount.provider === 'gmail' ? 'Gmail' : 'IMAP'}
+                  {activeAccount.provider === 'gmail'
+                    ? 'Gmail'
+                    : activeAccount.provider === 'microsoft'
+                    ? 'Outlook'
+                    : 'IMAP'}
                 </span>
                 <span className="truncate">{activeAccount.email}</span>
                 <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />

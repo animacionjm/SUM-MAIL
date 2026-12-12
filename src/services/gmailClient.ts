@@ -90,7 +90,7 @@ export async function postApiJson<T>(
     try {
       response = await fetch(url, {
         method: 'POST',
-        credentials: 'same-origin',
+        credentials: 'include',
         cache: 'no-store',
         signal: controller.signal,
         headers: {

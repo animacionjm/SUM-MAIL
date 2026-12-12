@@ -31,6 +31,120 @@ import {
   isImapAuthError,
   parseImapHostInput,
 } from './src/utils/imapHelpers.ts';
+import {
+  buildSessionCookieOptions,
+  buildStateCookieOptions,
+  consumeOAuthState,
+  createOAuthState,
+  findImapAccountInVault,
+  getBrowserSession,
+  getOrCreateBrowserSession,
+  getRedirectUri,
+  isAllowedRequestOrigin,
+  parseCookieHeader,
+  renderOAuthCallbackHtml,
+  serializePublicSessionAccounts,
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  type StoredMicrosoftAccount,
+} from './server/oauthHelpers.ts';
+
+const MICROSOFT_AUTHORIZE_URL =
+  'https://login.microsoftonline.com/common/oauth2/v2.0/authorize';
+const MICROSOFT_TOKEN_URL =
+  'https://login.microsoftonline.com/common/oauth2/v2.0/token';
+const MICROSOFT_GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
+const MICROSOFT_SCOPES = [
+  'openid',
+  'profile',
+  'email',
+  'offline_access',
+  'User.Read',
+  'Mail.ReadWrite',
+].join(' ');
+
+function getMicrosoftOAuthConfig(): {
+  clientId: string;
+  clientSecret: string;
+  configured: boolean;
+} {
+  const clientId = (process.env['MICROSOFT_CLIENT_ID'] || '').trim();
+  const clientSecret = (process.env['MICROSOFT_CLIENT_SECRET'] || '').trim();
+  return {
+    clientId,
+    clientSecret,
+    configured: Boolean(clientId && clientSecret),
+  };
+}
+
+function getRequestBrowserSessionId(req: express.Request): string | undefined {
+  const cookies = parseCookieHeader(req.headers.cookie);
+  return cookies[SESSION_COOKIE_NAME];
+}
+
+function assertSameOriginForMutation(
+  req: express.Request,
+  res: express.Response
+): boolean {
+  const origin = req.headers.origin;
+  if (!isAllowedRequestOrigin(origin, req.headers['x-forwarded-host'])) {
+    res.status(403).json({
+      error: 'Origen de solicitud no autorizado. Recarga la aplicación desde su URL oficial.',
+    });
+    return false;
+  }
+  return true;
+}
+
+async function ensureMicrosoftAccessToken(
+  account: StoredMicrosoftAccount
+): Promise<string> {
+  if (Date.now() < account.expiresAt - 120_000 && account.accessToken) {
+    return account.accessToken;
+  }
+  const { clientId, clientSecret, configured } = getMicrosoftOAuthConfig();
+  if (!configured || !account.refreshToken) {
+    throw new Error(
+      'Tu sesión de Microsoft expiró. Vuelve a conectar tu cuenta desde "Otro correo".'
+    );
+  }
+  const form = new URLSearchParams({
+    client_id: clientId,
+    client_secret: clientSecret,
+    grant_type: 'refresh_token',
+    refresh_token: account.refreshToken,
+    scope: MICROSOFT_SCOPES,
+  });
+  const tokenRes = await fetch(MICROSOFT_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const tokenText = await tokenRes.text();
+  let parsed: {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    error_description?: string;
+  } = {};
+  try {
+    parsed = JSON.parse(tokenText) as typeof parsed;
+  } catch {
+    throw new Error('No se pudo renovar el token de Microsoft.');
+  }
+  if (!tokenRes.ok || !parsed.access_token) {
+    throw new Error(
+      'Tu sesión de Microsoft venció. Vuelve a conectar tu cuenta de Outlook / Hotmail.'
+    );
+  }
+  account.accessToken = parsed.access_token;
+  if (parsed.refresh_token) {
+    account.refreshToken = parsed.refresh_token;
+  }
+  account.expiresAt = Date.now() + Math.max(Number(parsed.expires_in) || 3600, 300) * 1000;
+  return account.accessToken;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -388,10 +502,466 @@ function normalizeAnalysisItem(parsed: Record<string, unknown>, fallbackSubject:
 
 async function startServer() {
   const app = express();
+  // Trust upstream Nginx reverse proxy so Secure cookies work when TLS terminates upstream.
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
   app.use('/api', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
+  });
+
+  // Restore remembered Microsoft OAuth & IMAP accounts for this browser session (never exposes secrets)
+  app.get('/api/sessions', (req, res) => {
+    const cookieSid = getRequestBrowserSessionId(req);
+    const vault = getBrowserSession(cookieSid);
+    if (vault) {
+      res.cookie(
+        SESSION_COOKIE_NAME,
+        vault.id,
+        buildSessionCookieOptions(req.headers['x-forwarded-proto'])
+      );
+    }
+    res.json({ accounts: serializePublicSessionAccounts(vault) });
+  });
+
+  // Microsoft OAuth 2.0 status & exact redirect URI derived strictly from APP_URL
+  app.get('/api/auth/microsoft/status', (_req, res) => {
+    const { configured } = getMicrosoftOAuthConfig();
+    res.json({
+      configured,
+      redirectUri: getRedirectUri('/auth/callback'),
+    });
+  });
+
+  // Generate Microsoft OAuth 2.0 authorization URL with PKCE (S256) and browser-bound CSRF state
+  const handleMicrosoftAuthUrl: express.RequestHandler = (req, res) => {
+    const { clientId, configured } = getMicrosoftOAuthConfig();
+    if (!configured) {
+      res.status(400).json({
+        error:
+          'Falta configurar MICROSOFT_CLIENT_ID y MICROSOFT_CLIENT_SECRET en Settings > Secrets para conectar Outlook / Hotmail.',
+      });
+      return;
+    }
+    const { state, nonce, codeChallenge } = createOAuthState();
+    res.cookie(
+      STATE_COOKIE_NAME,
+      nonce,
+      buildStateCookieOptions(req.headers['x-forwarded-proto'])
+    );
+    const params = new URLSearchParams({
+      client_id: clientId,
+      response_type: 'code',
+      redirect_uri: getRedirectUri('/auth/callback'),
+      response_mode: 'query',
+      scope: MICROSOFT_SCOPES,
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+      prompt: 'select_account',
+    });
+    res.json({ url: `${MICROSOFT_AUTHORIZE_URL}?${params.toString()}` });
+  };
+  app.get('/api/auth/url', handleMicrosoftAuthUrl);
+  app.get('/api/auth/microsoft/url', handleMicrosoftAuthUrl);
+
+  // Microsoft OAuth 2.0 callback (register both /auth/callback and /auth/callback/)
+  const handleOAuthCallback: express.RequestHandler = async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const cookieNonce = cookies[STATE_COOKIE_NAME];
+    const clearStateOpts = buildStateCookieOptions(req.headers['x-forwarded-proto']);
+    res.clearCookie(STATE_COOKIE_NAME, { ...clearStateOpts, maxAge: undefined });
+
+    const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+    if (oauthError) {
+      const desc =
+        typeof req.query.error_description === 'string'
+          ? req.query.error_description.slice(0, 180)
+          : 'Autorización cancelada o denegada por Microsoft.';
+      res.status(400).send(renderOAuthCallbackHtml(false, desc));
+      return;
+    }
+
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const verified = consumeOAuthState(state, cookieNonce);
+    if (!code || !verified.valid || !verified.codeVerifier) {
+      res
+        .status(400)
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            'La verificación de seguridad expiró o las cookies de terceros están bloqueadas. Intenta de nuevo.'
+          )
+        );
+      return;
+    }
+
+    const { clientId, clientSecret, configured } = getMicrosoftOAuthConfig();
+    if (!configured) {
+      res
+        .status(500)
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            'Credenciales OAuth de Microsoft no configuradas en el servidor.'
+          )
+        );
+      return;
+    }
+
+    try {
+      const form = new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: getRedirectUri('/auth/callback'),
+        code_verifier: verified.codeVerifier,
+        scope: MICROSOFT_SCOPES,
+      });
+      const tokenRes = await fetch(MICROSOFT_TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const tokenText = await tokenRes.text();
+      const tokenJson = JSON.parse(tokenText) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        error_description?: string;
+      };
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        res
+          .status(400)
+          .send(
+            renderOAuthCallbackHtml(
+              false,
+              tokenJson.error_description
+                ? 'Microsoft rechazó el intercambio de código. Verifica la URI de redirección y el Client Secret.'
+                : 'No se pudo obtener el token de acceso de Microsoft.'
+            )
+          );
+        return;
+      }
+
+      const profileRes = await fetch(`${MICROSOFT_GRAPH_BASE}/me?$select=mail,userPrincipalName,displayName`, {
+        headers: {
+          Authorization: `Bearer ${tokenJson.access_token}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(12_000),
+      });
+      const profileText = await profileRes.text();
+      const profile = JSON.parse(profileText) as {
+        mail?: string;
+        userPrincipalName?: string;
+        displayName?: string;
+      };
+      const email = (profile.mail || profile.userPrincipalName || '').trim().toLowerCase();
+      if (!profileRes.ok || !email) {
+        res
+          .status(400)
+          .send(
+            renderOAuthCallbackHtml(
+              false,
+              'No se pudo leer la dirección de correo de tu cuenta de Microsoft.'
+            )
+          );
+        return;
+      }
+
+      const { vault } = getOrCreateBrowserSession(cookies[SESSION_COOKIE_NAME]);
+      const accountId = `microsoft:${email}`;
+      vault.microsoftAccounts.set(accountId, {
+        id: accountId,
+        email,
+        label: 'Outlook / Microsoft',
+        accessToken: tokenJson.access_token,
+        refreshToken: tokenJson.refresh_token || '',
+        expiresAt:
+          Date.now() + Math.max(Number(tokenJson.expires_in) || 3600, 300) * 1000,
+        connectedAt: new Date().toISOString(),
+      });
+
+      res.cookie(
+        SESSION_COOKIE_NAME,
+        vault.id,
+        buildSessionCookieOptions(req.headers['x-forwarded-proto'])
+      );
+      res.status(200).send(renderOAuthCallbackHtml(true));
+    } catch {
+      // Avoid 502/503/504 from callback routes so the upstream proxy never swallows the page.
+      res
+        .status(500)
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            'Ocurrió un error al comunicarse con Microsoft. Intenta de nuevo en unos segundos.'
+          )
+        );
+    }
+  };
+  app.get('/auth/callback', (req, res, next) => {
+    void handleOAuthCallback(req, res, next);
+  });
+  app.get('/auth/callback/', (req, res, next) => {
+    void handleOAuthCallback(req, res, next);
+  });
+
+  // Microsoft Graph unread messages for connected Outlook / Hotmail / Live / M365 account
+  app.post('/api/microsoft/unread', async (req, res) => {
+    if (!assertSameOriginForMutation(req, res)) return;
+    const vault = getBrowserSession(getRequestBrowserSessionId(req));
+    const body = (req.body || {}) as { accountId?: unknown; nextLink?: unknown };
+    const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : '';
+    const account = vault?.microsoftAccounts.get(accountId);
+    if (!vault || !account) {
+      res.status(401).json({
+        error: 'La sesión de Microsoft expiró o no existe. Vuelve a conectar tu cuenta.',
+      });
+      return;
+    }
+
+    const rawNextLink = typeof body.nextLink === 'string' ? body.nextLink.trim() : '';
+    let requestUrl = `${MICROSOFT_GRAPH_BASE}/me/mailFolders/inbox/messages?$filter=${encodeURIComponent(
+      'isRead eq false'
+    )}&$top=50&$orderby=${encodeURIComponent(
+      'receivedDateTime desc'
+    )}&$count=true&$select=id,conversationId,subject,bodyPreview,body,from,receivedDateTime,isRead,categories,webLink`;
+    if (rawNextLink) {
+      if (!rawNextLink.startsWith(`${MICROSOFT_GRAPH_BASE}/`)) {
+        res.status(400).json({ error: 'Enlace de paginación inválido.' });
+        return;
+      }
+      requestUrl = rawNextLink;
+    }
+
+    try {
+      const accessToken = await ensureMicrosoftAccessToken(account);
+      const graphRes = await fetch(requestUrl, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+          ConsistencyLevel: 'eventual',
+        },
+        signal: AbortSignal.timeout(25_000),
+      });
+      const text = await graphRes.text();
+      if (!graphRes.ok) {
+        if (graphRes.status === 401) {
+          vault.microsoftAccounts.delete(accountId);
+          res.status(401).json({
+            error: 'La autorización de Microsoft fue revocada o venció. Vuelve a conectar tu cuenta.',
+          });
+          return;
+        }
+        res.status(502).json({
+          error: 'No se pudieron leer los correos no leídos desde Microsoft Outlook.',
+        });
+        return;
+      }
+
+      const payload = JSON.parse(text) as {
+        '@odata.nextLink'?: string;
+        '@odata.count'?: number;
+        value?: Array<{
+          id?: string;
+          subject?: string;
+          bodyPreview?: string;
+          body?: { contentType?: string; content?: string };
+          from?: { emailAddress?: { name?: string; address?: string } };
+          receivedDateTime?: string;
+          isRead?: boolean;
+          categories?: string[];
+          webLink?: string;
+        }>;
+      };
+
+      const items = Array.isArray(payload.value) ? payload.value : [];
+      const threads = items
+        .filter((msg) => typeof msg.id === 'string' && msg.id.length > 0)
+        .map((msg) => {
+          const msgId = msg.id as string;
+          const senderName = msg.from?.emailAddress?.name?.trim() || '';
+          const senderEmail = msg.from?.emailAddress?.address?.trim() || '';
+          const fromAddr = senderName && senderEmail
+            ? `${senderName} <${senderEmail}>`
+            : senderEmail || senderName || 'Remitente desconocido';
+          const subject = msg.subject || '(Sin asunto)';
+          const rawContent = msg.body?.content || '';
+          const isHtml = (msg.body?.contentType || '').toLowerCase() === 'html';
+          const htmlText = isHtml ? rawContent : '';
+          const plainText = isHtml
+            ? rawContent
+                .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+                .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+            : rawContent.trim();
+          const cleanedPlain = (plainText || msg.bodyPreview || subject).substring(
+            0,
+            MAX_BODY_LENGTH
+          );
+          const receivedDate = msg.receivedDateTime
+            ? new Date(msg.receivedDateTime)
+            : new Date();
+          const links = extractInspectableUrls(cleanedPlain, htmlText, 4);
+          const categories = Array.isArray(msg.categories) ? msg.categories : [];
+          const safePermalink =
+            typeof msg.webLink === 'string' && msg.webLink.startsWith('https://')
+              ? msg.webLink
+              : 'https://outlook.live.com/mail/';
+
+          return {
+            id: msgId,
+            threadId: `ms-${msgId}`,
+            provider: 'microsoft',
+            from: fromAddr,
+            subject,
+            snippet: (msg.bodyPreview || cleanedPlain).slice(0, 160),
+            plainBody: cleanedPlain,
+            links,
+            receivedAt: formatImapDateTime(receivedDate),
+            receivedTimestamp: Number.isNaN(receivedDate.getTime())
+              ? Date.now()
+              : receivedDate.getTime(),
+            isUnread: msg.isRead === false,
+            labels: categories.includes('IA-Resumidos')
+              ? ['INBOX', 'IA-Resumidos']
+              : ['INBOX'],
+            permalink: safePermalink,
+            status: 'pending',
+          };
+        });
+
+      const nextLink =
+        typeof payload['@odata.nextLink'] === 'string' &&
+        payload['@odata.nextLink'].startsWith(`${MICROSOFT_GRAPH_BASE}/`)
+          ? payload['@odata.nextLink']
+          : null;
+      const totalRemainingCount =
+        typeof payload['@odata.count'] === 'number' && payload['@odata.count'] >= threads.length
+          ? payload['@odata.count']
+          : threads.length + (nextLink ? 50 : 0);
+
+      res.json({ threads, nextLink, totalRemainingCount });
+    } catch (err: unknown) {
+      const e = err as Error;
+      res.status(401).json({
+        error: e.message || 'No se pudieron obtener los correos de Microsoft.',
+      });
+    }
+  });
+
+  app.post('/api/microsoft/actions', async (req, res) => {
+    if (!assertSameOriginForMutation(req, res)) return;
+    const vault = getBrowserSession(getRequestBrowserSessionId(req));
+    const body = (req.body || {}) as {
+      accountId?: unknown;
+      actions?: Array<{
+        threadId: string;
+        action: 'LABEL_AND_SUMMARIZE' | 'TRASH' | 'SPAM';
+      }>;
+    };
+    const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : '';
+    const account = vault?.microsoftAccounts.get(accountId);
+    if (!vault || !account) {
+      res.status(401).json({
+        error: 'La sesión de Microsoft expiró o no existe. Vuelve a conectar tu cuenta.',
+      });
+      return;
+    }
+
+    const actions = Array.isArray(body.actions) ? body.actions : [];
+    const allowedActions = new Set(['LABEL_AND_SUMMARIZE', 'TRASH', 'SPAM']);
+    const results: Array<{ threadId: string; action: string; ok: boolean; error?: string }> = [];
+
+    try {
+      const accessToken = await ensureMicrosoftAccessToken(account);
+      for (const item of actions) {
+        if (!item || typeof item.threadId !== 'string' || !allowedActions.has(item.action)) {
+          results.push({
+            threadId: String(item?.threadId || ''),
+            action: String(item?.action || ''),
+            ok: false,
+            error: 'Acción inválida.',
+          });
+          continue;
+        }
+        const msgId = item.threadId.replace(/^ms-/, '');
+        if (!msgId) {
+          results.push({
+            threadId: item.threadId,
+            action: item.action,
+            ok: false,
+            error: 'Identificador de mensaje inválido.',
+          });
+          continue;
+        }
+        const encodedId = encodeURIComponent(msgId);
+        try {
+          if (item.action === 'LABEL_AND_SUMMARIZE') {
+            const patchRes = await fetch(`${MICROSOFT_GRAPH_BASE}/me/messages/${encodedId}`, {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ isRead: true, categories: ['IA-Resumidos'] }),
+              signal: AbortSignal.timeout(12_000),
+            });
+            if (!patchRes.ok) {
+              throw new Error(`HTTP ${patchRes.status}`);
+            }
+          } else {
+            const destinationId = item.action === 'TRASH' ? 'deleteditems' : 'junkemail';
+            const moveRes = await fetch(`${MICROSOFT_GRAPH_BASE}/me/messages/${encodedId}/move`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ destinationId }),
+              signal: AbortSignal.timeout(12_000),
+            });
+            if (!moveRes.ok) {
+              throw new Error(`HTTP ${moveRes.status}`);
+            }
+          }
+          results.push({ threadId: item.threadId, action: item.action, ok: true });
+        } catch {
+          results.push({
+            threadId: item.threadId,
+            action: item.action,
+            ok: false,
+            error: 'No se pudo actualizar el correo en Outlook.',
+          });
+        }
+      }
+      res.json({ results });
+    } catch (err: unknown) {
+      const e = err as Error;
+      res.status(401).json({
+        error: e.message || 'Error al aplicar acciones en Outlook.',
+      });
+    }
+  });
+
+  app.post('/api/microsoft/disconnect', (req, res) => {
+    if (!assertSameOriginForMutation(req, res)) return;
+    const vault = getBrowserSession(getRequestBrowserSessionId(req));
+    const body = (req.body || {}) as { accountId?: unknown };
+    const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : '';
+    if (vault && accountId) {
+      vault.microsoftAccounts.delete(accountId);
+    }
+    res.json({ ok: true });
   });
 
   app.get('/api/health', (_req, res) => {
@@ -663,20 +1233,23 @@ async function startServer() {
     }
   });
 
-  // Connect a non-Gmail IMAP account (credentials stay strictly in server memory)
+  // Connect a non-Gmail IMAP account (credentials stay strictly in server memory, bound to HttpOnly cookie)
   app.post('/api/imap/connect', async (req, res) => {
+    if (!assertSameOriginForMutation(req, res)) return;
     const body = (req.body || {}) as {
       email?: unknown;
       username?: unknown;
       password?: unknown;
       host?: unknown;
       port?: unknown;
+      label?: unknown;
     };
 
     const email = typeof body.email === 'string' ? body.email.trim() : '';
     const username = typeof body.username === 'string' ? body.username.trim() : '';
     const password = typeof body.password === 'string' ? body.password : '';
     const rawHost = typeof body.host === 'string' ? body.host : '';
+    const rawLabel = typeof body.label === 'string' ? body.label.trim() : '';
     const requestedPort =
       typeof body.port === 'number' ? body.port : Number(body.port || 993);
 
@@ -738,9 +1311,36 @@ async function startServer() {
         const now = Date.now();
         pruneImapSessions(now);
         const sessionId = crypto.randomBytes(32).toString('base64url');
+        const emailLower = email.toLowerCase();
+        const accountId = `imap:${emailLower}`;
+        const accountLabel = rawLabel
+          ? rawLabel.includes('(IMAP)')
+            ? rawLabel
+            : `${rawLabel} (IMAP)`
+          : 'Correo IMAP';
+
+        const { vault } = getOrCreateBrowserSession(getRequestBrowserSessionId(req), now);
+        vault.imapAccounts.set(accountId, {
+          id: accountId,
+          sessionId,
+          email: emailLower,
+          username: candidate.user,
+          password: candidate.pass,
+          host: safeHost,
+          port,
+          secure,
+          label: accountLabel,
+          connectedAt: new Date(now).toISOString(),
+        });
+        res.cookie(
+          SESSION_COOKIE_NAME,
+          vault.id,
+          buildSessionCookieOptions(req.headers['x-forwarded-proto'])
+        );
+
         imapSessions.set(sessionId, {
           id: sessionId,
-          email,
+          email: emailLower,
           username: candidate.user,
           password: candidate.pass,
           host: safeHost,
@@ -752,7 +1352,7 @@ async function startServer() {
 
         res.json({
           sessionId,
-          email,
+          email: emailLower,
           host: safeHost,
           port,
           secure,
@@ -778,8 +1378,17 @@ async function startServer() {
   });
 
   app.post('/api/imap/disconnect', (req, res) => {
+    if (!assertSameOriginForMutation(req, res)) return;
     const body = (req.body || {}) as { sessionId?: unknown };
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+    const vault = getBrowserSession(getRequestBrowserSessionId(req));
+    if (vault && sessionId) {
+      for (const [key, acc] of vault.imapAccounts.entries()) {
+        if (acc.sessionId === sessionId || key === sessionId) {
+          vault.imapAccounts.delete(key);
+        }
+      }
+    }
     if (sessionId) {
       imapSessions.delete(sessionId);
     }
@@ -787,13 +1396,16 @@ async function startServer() {
   });
 
   app.post('/api/imap/unread', async (req, res) => {
+    if (!assertSameOriginForMutation(req, res)) return;
     const body = (req.body || {}) as {
       sessionId?: unknown;
       limit?: unknown;
       uids?: unknown;
     };
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
-    const session = getActiveImapSession(sessionId);
+    const vault = getBrowserSession(getRequestBrowserSessionId(req));
+    const vaultAccount = findImapAccountInVault(vault, sessionId);
+    const session = vaultAccount || getActiveImapSession(sessionId);
     if (!session) {
       res.status(401).json({
         error: 'La sesión IMAP expiró o no existe. Vuelve a conectar la cuenta.',
@@ -941,6 +1553,7 @@ async function startServer() {
   });
 
   app.post('/api/imap/actions', async (req, res) => {
+    if (!assertSameOriginForMutation(req, res)) return;
     const body = (req.body || {}) as {
       sessionId?: unknown;
       actions?: Array<{
@@ -949,7 +1562,9 @@ async function startServer() {
       }>;
     };
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
-    const session = getActiveImapSession(sessionId);
+    const vault = getBrowserSession(getRequestBrowserSessionId(req));
+    const vaultAccount = findImapAccountInVault(vault, sessionId);
+    const session = vaultAccount || getActiveImapSession(sessionId);
     if (!session) {
       res.status(401).json({
         error: 'La sesión IMAP expiró o no existe. Vuelve a conectar la cuenta.',

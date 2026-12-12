@@ -9,6 +9,7 @@ export interface ImapConnectParams {
   host: string;
   port: number;
   secure: boolean;
+  label?: string;
 }
 
 export interface ImapConnectResponse {

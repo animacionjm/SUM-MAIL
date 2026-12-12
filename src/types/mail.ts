@@ -2,7 +2,7 @@ export type TriageCategory = 'IMPORTANTE' | 'INFORMATIVO' | 'PROMOCION' | 'PHISH
 
 export type RiskLevel = 'alto' | 'medio' | 'bajo';
 
-export type MailProviderType = 'gmail' | 'imap';
+export type MailProviderType = 'gmail' | 'microsoft' | 'imap';
 
 export type TriageFilterBucket = 'pendiente' | 'phishing' | 'spam' | 'relevante';
 

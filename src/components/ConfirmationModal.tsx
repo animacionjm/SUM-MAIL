@@ -119,7 +119,12 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
 
   const visibleSelectedCount = visibleActionable.filter((a) => a.selected).length;
   const falsePositiveCount = actionable.filter((a) => a.possibleFalsePositive).length;
-  const accountLabel = provider === 'imap' ? 'tu correo' : 'tu cuenta de Gmail';
+  const accountLabel =
+    provider === 'imap'
+      ? 'tu correo'
+      : provider === 'microsoft'
+      ? 'tu cuenta de Outlook'
+      : 'tu cuenta de Gmail';
 
   return (
     <div
