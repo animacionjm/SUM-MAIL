@@ -633,19 +633,48 @@ async function startServer() {
         access_token?: string;
         refresh_token?: string;
         expires_in?: number;
+        error?: string;
         error_description?: string;
+        error_codes?: number[];
       };
       if (!tokenRes.ok || !tokenJson.access_token) {
-        res
-          .status(400)
-          .send(
-            renderOAuthCallbackHtml(
-              false,
-              tokenJson.error_description
-                ? 'Microsoft rechazó el intercambio de código. Verifica la URI de redirección y el Client Secret.'
-                : 'No se pudo obtener el token de acceso de Microsoft.'
-            )
-          );
+        const desc = String(tokenJson.error_description || '');
+        const codes = Array.isArray(tokenJson.error_codes) ? tokenJson.error_codes : [];
+        let userMsg =
+          'Microsoft rechazó el intercambio de código. Verifica la URI de redirección y el Client Secret.';
+        if (codes.includes(7000215) || desc.includes('AADSTS7000215')) {
+          userMsg =
+            'El MICROSOFT_CLIENT_SECRET no es válido. Asegúrate de copiar la columna "Valor" (no el "Id. de secreto") de un secreto creado dentro de la misma app de Azure que corresponde a tu Client ID actual.';
+        } else if (codes.includes(7000222) || desc.includes('AADSTS7000222')) {
+          userMsg =
+            'El MICROSOFT_CLIENT_SECRET expiró. Crea un secreto nuevo en Azure Portal → Certificados y secretos y pega su "Valor".';
+        } else if (
+          codes.includes(9002325) ||
+          codes.includes(9002327) ||
+          codes.includes(700025) ||
+          desc.includes('AADSTS9002325') ||
+          desc.includes('AADSTS9002327') ||
+          desc.includes('AADSTS700025')
+        ) {
+          userMsg =
+            'La URI de redirección en Azure está registrada como "Aplicación de página única (SPA)" o cliente público. Muévela a la plataforma "Web" en Autenticación.';
+        } else if (codes.includes(50011) || desc.includes('AADSTS50011')) {
+          userMsg =
+            'La URI de redirección no coincide exactamente con las registradas en Azure Portal → Autenticación → Web.';
+        } else if (
+          codes.includes(70008) ||
+          codes.includes(54005) ||
+          desc.includes('AADSTS70008') ||
+          desc.includes('AADSTS54005')
+        ) {
+          userMsg =
+            'El código temporal de Microsoft expiró o ya fue utilizado. Cierra esta ventana e intenta "Conectar con Microsoft" de nuevo.';
+        } else if (codes[0]) {
+          userMsg = `Microsoft rechazó el inicio de sesión (código AADSTS${codes[0]}). Verifica el Client Secret ("Valor") y que la plataforma en Autenticación sea "Web".`;
+        } else if (!desc) {
+          userMsg = 'No se pudo obtener el token de acceso de Microsoft.';
+        }
+        res.status(400).send(renderOAuthCallbackHtml(false, userMsg));
         return;
       }
 
