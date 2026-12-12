@@ -109,7 +109,7 @@ export async function postApiJson<T>(
       }
       throw new Error(
         isAbort
-          ? 'El análisis tardó demasiado en responder (tiempo agotado). Intenta de nuevo.'
+          ? 'La solicitud tardó demasiado en responder (tiempo agotado). Intenta de nuevo.'
           : err instanceof Error
           ? err.message
           : 'Error de red al comunicarse con el servidor.'
@@ -136,7 +136,7 @@ export async function postApiJson<T>(
 
     if (!response.ok) {
       throw new Error(
-        data?.error || `Error del servidor al analizar correos (HTTP ${response.status}).`
+        data?.error || `Error del servidor (HTTP ${response.status}).`
       );
     }
 

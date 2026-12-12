@@ -21,6 +21,16 @@ import {
   isTransientModelError,
   stripMarkdownCodeFence,
 } from './src/utils/apiResponse.ts';
+import {
+  buildImapAuthCandidates,
+  chunkArray,
+  classifyImapError,
+  IMAP_FETCH_CHUNK_SIZE,
+  IMAP_FETCH_MAX_BYTES,
+  IMAP_INITIAL_UNREAD_LIMIT,
+  isImapAuthError,
+  parseImapHostInput,
+} from './src/utils/imapHelpers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,10 +38,12 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const MAX_BODY_LENGTH = 3000;
 const IMAP_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+const MAX_IMAP_SESSIONS = 100;
 
 interface ImapSession {
   id: string;
   email: string;
+  username?: string;
   password: string;
   host: string;
   port: number;
@@ -41,6 +53,26 @@ interface ImapSession {
 }
 
 const imapSessions = new Map<string, ImapSession>();
+
+function pruneImapSessions(now: number = Date.now()): void {
+  for (const [id, session] of imapSessions.entries()) {
+    if (now - session.lastUsedAt > IMAP_SESSION_TTL_MS) {
+      imapSessions.delete(id);
+    }
+  }
+  while (imapSessions.size >= MAX_IMAP_SESSIONS) {
+    let oldestId: string | null = null;
+    let oldestTs = Infinity;
+    for (const [id, session] of imapSessions.entries()) {
+      if (session.lastUsedAt < oldestTs) {
+        oldestTs = session.lastUsedAt;
+        oldestId = id;
+      }
+    }
+    if (!oldestId) break;
+    imapSessions.delete(oldestId);
+  }
+}
 
 const SPANISH_SHORT_MONTHS = [
   'ene',
@@ -84,7 +116,11 @@ async function assertPublicImapHostname(rawHost: string, port: number): Promise<
   if (!check.valid) {
     throw new Error(check.reason || 'Servidor IMAP inválido.');
   }
-  const resolved = await dns.lookup(check.host, { all: true });
+  const resolved = await runWithTimeout(
+    dns.lookup(check.host, { all: true }),
+    8000,
+    'DNS IMAP'
+  );
   if (
     resolved.length === 0 ||
     resolved.some((entry) => isPrivateOrReservedIp(entry.address))
@@ -94,46 +130,51 @@ async function assertPublicImapHostname(rawHost: string, port: number): Promise<
   return check.host;
 }
 
-function createImapClient(session: {
-  email: string;
-  password: string;
-  host: string;
-  port: number;
-  secure: boolean;
-}): ImapFlow {
-  return new ImapFlow({
+function createImapClient(
+  session: {
+    email: string;
+    username?: string;
+    password: string;
+    host: string;
+    port: number;
+    secure: boolean;
+  },
+  socketTimeoutMs: number = 22_000
+): ImapFlow {
+  const useDirectTls = session.port === 993;
+  const client = new ImapFlow({
     host: session.host,
     port: session.port,
-    secure: session.secure,
+    secure: useDirectTls,
+    doSTARTTLS: useDirectTls ? undefined : true,
+    tls: {
+      minVersion: 'TLSv1.2',
+      servername: session.host,
+    },
     auth: {
-      user: session.email,
+      user: (session.username || '').trim() || session.email,
       pass: session.password,
     },
     logger: false,
-    connectionTimeout: 12000,
-    greetingTimeout: 10000,
-    socketTimeout: 20000,
+    connectionTimeout: 14_000,
+    greetingTimeout: 12_000,
+    socketTimeout: socketTimeoutMs,
   });
+  // Prevent asynchronous remote socket resets from triggering uncaught EventEmitter errors.
+  client.on('error', () => {});
+  return client;
 }
 
-function formatImapErrorMessage(error: unknown): string {
-  const err = error as Error & { authenticationFailed?: boolean; responseText?: string };
-  const msg = `${err.message || ''} ${err.responseText || ''}`.toLowerCase();
-  if (
-    err.authenticationFailed ||
-    msg.includes('authenticationfailed') ||
-    msg.includes('invalid credentials') ||
-    msg.includes('login failed')
-  ) {
-    return 'Credenciales IMAP rechazadas. En Outlook, Yahoo o iCloud recuerda usar una contraseña de aplicación.';
+async function safeCloseImapClient(client: ImapFlow): Promise<void> {
+  try {
+    await runWithTimeout(client.logout(), 3000, 'IMAP logout');
+  } catch {
+    try {
+      client.close();
+    } catch {
+      // Ignore close cleanup errors
+    }
   }
-  if (msg.includes('timeout') || msg.includes('etimedout')) {
-    return 'Tiempo de espera agotado al conectar con el servidor IMAP. Verifica el servidor y puerto.';
-  }
-  if (msg.includes('enotfound') || msg.includes('eai_again')) {
-    return 'No se encontró el servidor IMAP indicado. Verifica el nombre del host.';
-  }
-  return err.message || 'No se pudo completar la conexión IMAP.';
 }
 
 const ANTI_FALSE_POSITIVE_PROMPT = [
@@ -626,17 +667,18 @@ async function startServer() {
   app.post('/api/imap/connect', async (req, res) => {
     const body = (req.body || {}) as {
       email?: unknown;
+      username?: unknown;
       password?: unknown;
       host?: unknown;
       port?: unknown;
-      secure?: unknown;
     };
 
     const email = typeof body.email === 'string' ? body.email.trim() : '';
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
     const password = typeof body.password === 'string' ? body.password : '';
-    const rawHost = typeof body.host === 'string' ? body.host.trim() : '';
-    const port = typeof body.port === 'number' ? body.port : Number(body.port || 993);
-    const secure = typeof body.secure === 'boolean' ? body.secure : port === 993;
+    const rawHost = typeof body.host === 'string' ? body.host : '';
+    const requestedPort =
+      typeof body.port === 'number' ? body.port : Number(body.port || 993);
 
     if (!email || !email.includes('@') || !password) {
       res.status(400).json({
@@ -645,61 +687,94 @@ async function startServer() {
       return;
     }
 
-    let safeHost: string;
-    try {
-      safeHost = await assertPublicImapHostname(rawHost, port);
-    } catch (err: unknown) {
-      const e = err as Error;
-      res.status(400).json({ error: e.message || 'Servidor IMAP no válido.' });
+    const parsedHost = parseImapHostInput(rawHost, requestedPort);
+    const port = parsedHost.port;
+    const secure = port === 993;
+
+    const hostCheck = validateImapHostname(parsedHost.host, port);
+    if (!hostCheck.valid) {
+      res.status(400).json({ error: hostCheck.reason || 'Servidor IMAP no válido.' });
       return;
     }
 
-    const client = createImapClient({
-      email,
-      password,
-      host: safeHost,
-      port,
-      secure,
-    });
-
+    let safeHost: string;
     try {
-      await client.connect();
-      const lock = await client.getMailboxLock('INBOX');
-      try {
-        // Verify INBOX access
-      } finally {
-        lock.release();
-      }
-      await client.logout();
-
-      const sessionId = crypto.randomUUID();
-      const now = Date.now();
-      imapSessions.set(sessionId, {
-        id: sessionId,
-        email,
-        password,
-        host: safeHost,
-        port,
-        secure,
-        createdAt: now,
-        lastUsedAt: now,
-      });
-
-      res.json({
-        sessionId,
-        email,
-        host: safeHost,
-        port,
-        secure,
-      });
+      safeHost = await assertPublicImapHostname(hostCheck.host, port);
     } catch (err: unknown) {
-      try {
-        client.close();
-      } catch {
-        // Ignore close errors
-      }
-      res.status(401).json({ error: formatImapErrorMessage(err) });
+      const classified = classifyImapError(err, hostCheck.host);
+      res.status(classified.status === 502 && classified.code === 'HOST_NOT_FOUND' ? 502 : 400).json({
+        error: classified.message,
+      });
+      return;
     }
+
+    const authCandidates = buildImapAuthCandidates({ email, username, password });
+    let lastError: unknown;
+
+    for (let i = 0; i < authCandidates.length; i++) {
+      const candidate = authCandidates[i];
+      const client = createImapClient(
+        {
+          email,
+          username: candidate.user,
+          password: candidate.pass,
+          host: safeHost,
+          port,
+          secure,
+        },
+        20_000
+      );
+
+      try {
+        await client.connect();
+        const lock = await client.getMailboxLock('INBOX');
+        try {
+          // Verify INBOX read access
+        } finally {
+          lock.release();
+        }
+        await safeCloseImapClient(client);
+
+        const now = Date.now();
+        pruneImapSessions(now);
+        const sessionId = crypto.randomBytes(32).toString('base64url');
+        imapSessions.set(sessionId, {
+          id: sessionId,
+          email,
+          username: candidate.user,
+          password: candidate.pass,
+          host: safeHost,
+          port,
+          secure,
+          createdAt: now,
+          lastUsedAt: now,
+        });
+
+        res.json({
+          sessionId,
+          email,
+          host: safeHost,
+          port,
+          secure,
+        });
+        return;
+      } catch (err: unknown) {
+        lastError = err;
+        try {
+          client.close();
+        } catch {
+          // Ignore close errors
+        }
+        // Only retry with space-stripped app password if credentials were rejected.
+        if (i < authCandidates.length - 1 && isImapAuthError(err)) {
+          continue;
+        }
+        break;
+      }
+    }
+
+    const classified = classifyImapError(lastError, safeHost);
+    res.status(classified.status).json({ error: classified.message });
   });
 
   app.post('/api/imap/disconnect', (req, res) => {
@@ -712,7 +787,11 @@ async function startServer() {
   });
 
   app.post('/api/imap/unread', async (req, res) => {
-    const body = (req.body || {}) as { sessionId?: unknown; limit?: unknown };
+    const body = (req.body || {}) as {
+      sessionId?: unknown;
+      limit?: unknown;
+      uids?: unknown;
+    };
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
     const session = getActiveImapSession(sessionId);
     if (!session) {
@@ -722,49 +801,102 @@ async function startServer() {
       return;
     }
 
-    const limit = Math.min(Math.max(Number(body.limit) || 100, 1), 300);
-    const client = createImapClient(session);
+    try {
+      await assertPublicImapHostname(session.host, session.port);
+    } catch (err: unknown) {
+      const classified = classifyImapError(err, session.host);
+      res.status(400).json({ error: classified.message });
+      return;
+    }
+
+    const explicitUids = Array.isArray(body.uids)
+      ? body.uids
+          .map((u) => Number(u))
+          .filter((u) => Number.isInteger(u) && u > 0)
+          .slice(0, IMAP_INITIAL_UNREAD_LIMIT)
+      : [];
+    const limit = Math.min(
+      Math.max(Number(body.limit) || IMAP_INITIAL_UNREAD_LIMIT, 1),
+      100
+    );
+    const client = createImapClient(session, 35_000);
 
     try {
       await client.connect();
       const lock = await client.getMailboxLock('INBOX');
       const threads: Array<Record<string, unknown>> = [];
       let totalRemainingCount = 0;
+      let remainingUids: number[] = [];
 
       try {
-        const searchResult = await client.search({ seen: false }, { uid: true });
-        const allUnseenUids = Array.isArray(searchResult) ? searchResult : [];
-        const sortedDesc = [...allUnseenUids].sort((a, b) => b - a);
-        totalRemainingCount = sortedDesc.length;
-        const targetUids = sortedDesc.slice(0, limit);
+        let targetUids: number[];
+        if (explicitUids.length > 0) {
+          targetUids = explicitUids;
+          totalRemainingCount = explicitUids.length;
+        } else {
+          const searchResult = await client.search({ seen: false }, { uid: true });
+          const allUnseenUids = Array.isArray(searchResult) ? searchResult : [];
+          const sortedDesc = [...allUnseenUids].sort((a, b) => b - a);
+          totalRemainingCount = sortedDesc.length;
+          targetUids = sortedDesc.slice(0, limit);
+          remainingUids = sortedDesc.slice(limit);
+        }
 
-        if (targetUids.length > 0) {
+        const uidChunks = chunkArray(targetUids, IMAP_FETCH_CHUNK_SIZE);
+        for (const uidChunk of uidChunks) {
           for await (const msg of client.fetch(
-            targetUids,
-            { uid: true, envelope: true, flags: true, internalDate: true, source: true },
+            uidChunk,
+            {
+              uid: true,
+              envelope: true,
+              flags: true,
+              internalDate: true,
+              source: { start: 0, maxLength: IMAP_FETCH_MAX_BYTES },
+            },
             { uid: true }
           )) {
-            const parsed = await simpleParser(msg.source || Buffer.alloc(0));
-            const fromAddr =
-              parsed.from?.text ||
-              msg.envelope?.from?.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join(', ') ||
-              'Remitente desconocido';
-            const subject = parsed.subject || msg.envelope?.subject || '(Sin asunto)';
-            const plainText = (parsed.text || '').trim();
-            const htmlText = typeof parsed.html === 'string' ? parsed.html : '';
-            const cleanedPlain = (
-              plainText ||
-              htmlText
-                .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-                .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-                .replace(/<[^>]+>/g, ' ')
-                .replace(/\s+/g, ' ')
-                .trim()
-            ).substring(0, MAX_BODY_LENGTH);
+            const envelopeFrom =
+              msg.envelope?.from
+                ?.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address))
+                .filter(Boolean)
+                .join(', ') || 'Remitente desconocido';
+            const envelopeSubject = msg.envelope?.subject || '(Sin asunto)';
+            const fallbackDate =
+              msg.internalDate instanceof Date
+                ? msg.internalDate
+                : msg.internalDate
+                ? new Date(msg.internalDate)
+                : new Date();
 
-            const receivedDate =
-              parsed.date ||
-              (msg.internalDate instanceof Date ? msg.internalDate : new Date());
+            let fromAddr = envelopeFrom;
+            let subject = envelopeSubject;
+            let cleanedPlain = '';
+            let htmlText = '';
+            let receivedDate = fallbackDate;
+
+            try {
+              const parsed = await simpleParser(msg.source || Buffer.alloc(0));
+              if (parsed.from?.text) fromAddr = parsed.from.text;
+              if (parsed.subject) subject = parsed.subject;
+              const plainText = (parsed.text || '').trim();
+              htmlText = typeof parsed.html === 'string' ? parsed.html : '';
+              cleanedPlain = (
+                plainText ||
+                htmlText
+                  .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+                  .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+                  .replace(/<[^>]+>/g, ' ')
+                  .replace(/\s+/g, ' ')
+                  .trim()
+              ).substring(0, MAX_BODY_LENGTH);
+              if (parsed.date && !Number.isNaN(parsed.date.getTime())) {
+                receivedDate = parsed.date;
+              }
+            } catch {
+              // Keep envelope fallback when a single MIME payload is malformed or truncated
+              cleanedPlain = envelopeSubject;
+            }
+
             const links = extractInspectableUrls(cleanedPlain, htmlText, 4);
             const flagsList = Array.from(msg.flags || []);
 
@@ -774,7 +906,7 @@ async function startServer() {
               provider: 'imap',
               from: fromAddr,
               subject,
-              snippet: cleanedPlain.slice(0, 160),
+              snippet: (cleanedPlain || subject).slice(0, 160),
               plainBody: cleanedPlain || subject,
               links,
               receivedAt: formatImapDateTime(receivedDate),
@@ -792,18 +924,19 @@ async function startServer() {
         lock.release();
       }
 
-      await client.logout();
+      await safeCloseImapClient(client);
       threads.sort(
         (a, b) => Number(b.receivedTimestamp || 0) - Number(a.receivedTimestamp || 0)
       );
-      res.json({ threads, totalRemainingCount });
+      res.json({ threads, remainingUids, totalRemainingCount });
     } catch (err: unknown) {
       try {
         client.close();
       } catch {
         // Ignore
       }
-      res.status(500).json({ error: formatImapErrorMessage(err) });
+      const classified = classifyImapError(err, session.host);
+      res.status(classified.status).json({ error: classified.message });
     }
   });
 
@@ -824,31 +957,59 @@ async function startServer() {
       return;
     }
 
+    try {
+      await assertPublicImapHostname(session.host, session.port);
+    } catch (err: unknown) {
+      const classified = classifyImapError(err, session.host);
+      res.status(400).json({ error: classified.message });
+      return;
+    }
+
     const actions = Array.isArray(body.actions) ? body.actions : [];
     if (actions.length === 0) {
       res.json({ results: [] });
       return;
     }
 
-    const client = createImapClient(session);
+    const allowedActions = new Set(['LABEL_AND_SUMMARIZE', 'TRASH', 'SPAM']);
+    const client = createImapClient(session, 30_000);
     const results: Array<{ threadId: string; action: string; ok: boolean; error?: string }> = [];
 
     try {
       await client.connect();
       const mailboxes = await client.list();
+      const getLeafName = (mailbox: { name: string; path: string }) =>
+        (mailbox.name || mailbox.path.split(/[./]/).pop() || '').trim();
       const trashBox =
         mailboxes.find((m) => m.specialUse === '\\Trash') ||
-        mailboxes.find((m) => /^(trash|papelera|deleted|deleted items|eliminados)$/i.test(m.name));
+        mailboxes.find((m) =>
+          /^(trash|papelera|deleted|deleted items|deleted messages|eliminados|elementos eliminados|bin)$/i.test(
+            getLeafName(m)
+          )
+        );
       const junkBox =
         mailboxes.find((m) => m.specialUse === '\\Junk') ||
-        mailboxes.find((m) => /^(junk|spam|correo no deseado|junk email)$/i.test(m.name));
+        mailboxes.find((m) =>
+          /^(junk|spam|bulk|bulk mail|correo no deseado|junk email|junk e-mail)$/i.test(
+            getLeafName(m)
+          )
+        );
 
       const lock = await client.getMailboxLock('INBOX');
       try {
         for (const item of actions) {
+          if (!item || typeof item.threadId !== 'string' || !allowedActions.has(item.action)) {
+            results.push({
+              threadId: String(item?.threadId || ''),
+              action: String(item?.action || ''),
+              ok: false,
+              error: 'Acción IMAP inválida.',
+            });
+            continue;
+          }
           const uidStr = item.threadId.replace(/^imap-/, '');
           const uid = Number(uidStr);
-          if (!Number.isFinite(uid) || uid <= 0) {
+          if (!Number.isInteger(uid) || uid <= 0) {
             results.push({
               threadId: item.threadId,
               action: item.action,
@@ -881,12 +1042,12 @@ async function startServer() {
             }
             results.push({ threadId: item.threadId, action: item.action, ok: true });
           } catch (actErr: unknown) {
-            const ae = actErr as Error;
+            const classifiedAct = classifyImapError(actErr, session.host);
             results.push({
               threadId: item.threadId,
               action: item.action,
               ok: false,
-              error: ae.message || 'Error al actualizar mensaje IMAP.',
+              error: classifiedAct.message || 'Error al actualizar mensaje IMAP.',
             });
           }
         }
@@ -894,7 +1055,7 @@ async function startServer() {
         lock.release();
       }
 
-      await client.logout();
+      await safeCloseImapClient(client);
       res.json({ results });
     } catch (err: unknown) {
       try {
@@ -902,7 +1063,8 @@ async function startServer() {
       } catch {
         // Ignore
       }
-      res.status(500).json({ error: formatImapErrorMessage(err) });
+      const classified = classifyImapError(err, session.host);
+      res.status(classified.status).json({ error: classified.message });
     }
   });
 

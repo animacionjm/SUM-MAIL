@@ -246,18 +246,22 @@ export default function App() {
     setLoadingProgress('Conectando por IMAP...');
     setErrorMessage(null);
     try {
-      const data = await fetchImapUnreadThreads(sessionId, 150);
+      const data = await fetchImapUnreadThreads(sessionId);
+      const remainingRefs = (data.remainingUids || []).map((uid) => ({
+        id: String(uid),
+        threadId: `imap-${uid}`,
+      }));
       if (accountId) {
         inboxCacheRef.current.set(accountId, {
           threads: data.threads,
-          pendingRefs: [],
+          pendingRefs: remainingRefs,
           totalRemaining: data.totalRemainingCount,
           isEstimate: false,
         });
       }
       if (!accountId || activeAccountIdRef.current === accountId) {
         setThreads(data.threads);
-        setPendingUnreadRefs([]);
+        setPendingUnreadRefs(remainingRefs);
         setTotalUnreadRemaining(data.totalRemainingCount);
         setIsRemainingEstimate(false);
       }
@@ -334,8 +338,50 @@ export default function App() {
   }, []);
 
   const handleLoadAllUnreadThreads = useCallback(async () => {
-    if (pendingUnreadRefs.length === 0 || activeAccount?.provider !== 'gmail') return;
+    if (pendingUnreadRefs.length === 0 || !activeAccount) return;
     const targetAccountId = activeAccount.id;
+
+    if (activeAccount.provider === 'imap') {
+      if (!activeAccount.imapSessionId) {
+        setErrorMessage('La sesión IMAP expiró. Vuelve a conectar la cuenta.');
+        return;
+      }
+      const batchRefs = pendingUnreadRefs.slice(0, 60);
+      const restRefs = pendingUnreadRefs.slice(60);
+      const uids = batchRefs
+        .map((r) => Number(r.id))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      setIsLoadingThreads(true);
+      setLoadingProgress(`Cargando ${uids.length} correos IMAP adicionales...`);
+      setErrorMessage(null);
+      try {
+        const extra = await fetchImapUnreadThreads(activeAccount.imapSessionId, uids.length, uids);
+        if (activeAccountIdRef.current === targetAccountId) {
+          setPendingUnreadRefs(restRefs);
+          if (extra.threads.length > 0) {
+            setThreads((prev) => {
+              const existingIds = new Set(prev.map((t) => t.threadId));
+              return [
+                ...prev,
+                ...extra.threads.filter((t) => !existingIds.has(t.threadId)),
+              ];
+            });
+          }
+        }
+      } catch (err: unknown) {
+        const e = err as Error;
+        if (activeAccountIdRef.current === targetAccountId) {
+          setErrorMessage(e.message || 'No se pudieron cargar más correos IMAP.');
+        }
+      } finally {
+        if (activeAccountIdRef.current === targetAccountId) {
+          setIsLoadingThreads(false);
+          setLoadingProgress(null);
+        }
+      }
+      return;
+    }
+
     const token = getAccessToken(activeAccount.email);
     if (!token) {
       setErrorMessage(
@@ -463,16 +509,24 @@ export default function App() {
 
   const handleConnectImap = async (params: {
     email: string;
+    username?: string;
     password: string;
     host: string;
     port: number;
     secure: boolean;
     label: string;
-  }) => {
+  }): Promise<boolean> => {
     setIsConnectingImap(true);
     setImapError(null);
     try {
-      const connected = await connectImapAccount(params);
+      const connected = await connectImapAccount({
+        email: params.email,
+        username: params.username,
+        password: params.password,
+        host: params.host,
+        port: params.port,
+        secure: params.secure,
+      });
       const emailLower = connected.email.toLowerCase();
       const accountId = `imap:${emailLower}`;
       const newAccount: ConnectedAccount = {
@@ -493,10 +547,12 @@ export default function App() {
       ]);
       setIsImapModalOpen(false);
       activateAccountScope(newAccount);
-      await loadLiveImapThreads(connected.sessionId, accountId);
+      void loadLiveImapThreads(connected.sessionId, accountId);
+      return true;
     } catch (err: unknown) {
       const e = err as Error;
       setImapError(e.message || 'No se pudo conectar la cuenta IMAP.');
+      return false;
     } finally {
       setIsConnectingImap(false);
     }
@@ -1633,6 +1689,7 @@ export default function App() {
         isOpen={isImapModalOpen}
         isConnecting={isConnectingImap}
         errorMessage={imapError}
+        onClearError={() => setImapError(null)}
         onConnectImap={handleConnectImap}
         onConnectGoogleInstead={() => void handleAddGoogleAccount()}
         onClose={() => setIsImapModalOpen(false)}
